@@ -2,7 +2,7 @@ import { memoryHabit } from './memory-hygiene.js';
 // What this connection may do, in plain words: the first lines of my_permissions.
 //
 // GET /policies starts with capability scopes, which have no entry for memories at all: an agent
-// reading the top of it decided it had no memory access when it had all of it. my_permissions
+// reading only the top of it could conclude it has no memory access. my_permissions
 // therefore leads with `summary` (a few plain lines, memories first) and `access` (the same answer
 // as data), then the detail.
 //
@@ -11,7 +11,7 @@ import { memoryHabit } from './memory-hygiene.js';
 // computes the SAME object (same fields, same words for how far something reaches) from the
 // detail, marked `computed_by: "bridge"`, by the rules the server enforces:
 //   - only policies that are approved and not past their end count (loadActivePerms)
-//   - a level row is what it expands to (lib/policies.ts expandLevelRows): an account level is the
+//   - a level row is what it expands to on the server: an account level is the
 //     account and its own inbox; a message level counts on a Personal Alias row only; any other
 //     level row expands to nothing
 //   - a row with no level and NO `actions` covers every action of its kind (coversAction: NULL is
@@ -21,7 +21,7 @@ import { memoryHabit } from './memory-hygiene.js';
 //     included), `all` only when a row with no selector covers it, `some` when only rows that
 //     name something do, `created_by_you` when only what the connection made itself does
 //   - memories: all / some by the memory rows and the account rows that bring an account's
-//     memories (lib/memory-access.ts memorySelectors); saving is the `create` action alone
+//     memories on the server; saving is the `create` action alone
 //   - Create accounts is the account.write and decoy.write scopes together
 // What this file cannot know it does not guess: an unknown kind, level or action goes under
 // `not_summarised`; a row limited by a field it does not know is `some`, never `all`; counts it
@@ -45,7 +45,7 @@ const isObj = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.i
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** What each level expands to (lib/policies.ts LEVEL_ACTIONS). */
+/** What each level expands to, as the server expands it. */
 const LEVEL_ACTIONS: Record<'account' | 'message' | 'memory', Record<string, string[]>> = {
   account: { read: ['read_metadata', 'unlock_credential'], read_write: ['read_metadata', 'unlock_credential', 'write'], full: ['read_metadata', 'unlock_credential', 'write', 'destroy'] },
   message: { read: ['read_metadata', 'unlock_content'], read_write: ['read_metadata', 'unlock_content', 'write'], full: ['read_metadata', 'unlock_content', 'write', 'destroy'] },
@@ -60,18 +60,18 @@ const KNOWN_ACTIONS: Record<Kind, string[]> = {
 };
 /** Actions that exist but have no line here (passkey sign-in is strict and separate; creating is its own line). */
 const UNREPORTED = new Set(['unlock_passkey_assert', 'create', 'read_content']);
-/** The plain verbs of each kind and the action each is at the gate (lib/access-summary.ts). */
+/** The plain verbs of each kind and the action each is at the gate on the server. */
 const ACCOUNT_VERBS = { read: 'read_metadata', reveal_password: 'unlock_credential', write: 'write', delete: 'destroy' } as const;
 const MAIL_VERBS = { list: 'read_metadata', read: 'unlock_content', send: 'write', delete: 'destroy' } as const;
 // Reading personal info is one ability: an entry is read, or there is no access to it.
 const PERSONAL_VERBS = { read: 'unlock_content', write: 'write', delete: 'destroy' } as const;
-/** The scope every endpoint for (kind, action) checks first (lib/grant-request-scopes.ts ACTION_SCOPE). */
+/** The scope every endpoint for (kind, action) checks first on the server. */
 const ACTION_SCOPE: Record<string, string> = {
   'account:read_metadata': 'account.read', 'account:unlock_credential': 'account.unlock', 'account:write': 'account.write', 'account:destroy': 'account.write',
   'message:read_metadata': 'message.read', 'message:unlock_content': 'message.unlock', 'message:write': 'message.write', 'message:destroy': 'message.write',
   'personal:read_metadata': 'personal.read', 'personal:unlock_content': 'personal.unlock', 'personal:write': 'personal.write', 'personal:destroy': 'personal.write',
 };
-/** Older scope names and the one capability each is (lib/agent-auth.ts SCOPE_EXPANSIONS). */
+/** Older scope names and the one capability each is, as the server reads them. */
 const LEGACY_SCOPE: Record<string, string> = {
   'decoys:read': 'decoy.read', 'decoys:write': 'decoy.write', 'inbox:read': 'message.read', 'inbox:write': 'message.write', 'inbox:content': 'message.unlock',
   'forwarding:read': 'forwarding.read', 'forwarding:write': 'forwarding.write', 'alerts:read': 'alert.read', 'alerts:write': 'alert.write',

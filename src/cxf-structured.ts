@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 // Multi-part typed fields (address, credit-card) ⇄ StructuredFieldBlob[].
 //
-// This is the MCP-server inverse of the iOS AccountMetadataBlob.toCXFItem mapping
-// (CryptoService.swift). Each such CXF credential carries its members as
+// This is the inverse of the Decoy app's mapping of account metadata to a CXF item. Each such CXF credential carries its members as
 // EditableFields whose `designation` IS the CXF member name (= the
 // StructuredFieldBlob `values` key), e.g. address → streetAddress/city/postalCode/…,
 // credit-card → number/fullName/expiryDate/verificationNumber.

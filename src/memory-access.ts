@@ -71,7 +71,7 @@ export function viaForSelectors(s: MemorySelectors, row: MemoryFacts): string[] 
   return via;
 }
 
-/** One permission row as GET /policies serves it (lib/agent-grants serializePermission). */
+/** One permission row as GET /policies serves it. */
 export interface ServedPermission {
   kind: string;
   level?: 'read' | 'read_write' | 'full';

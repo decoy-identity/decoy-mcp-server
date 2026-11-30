@@ -13,7 +13,7 @@
 //
 // The key is wrapped per reader (account_field_wraps): to the owner (ENVELOPE to users.public_key,
 // converged by the phone to a VAULT wrap under the vault key) and to each connection (the headerless
-// agent envelope, lib/sealed-blob wrapVaultKeyForRecipient). The server never decrypts anything here.
+// agent envelope). The server never decrypts anything here.
 //
 
 import crypto from 'node:crypto';

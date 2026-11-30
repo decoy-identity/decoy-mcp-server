@@ -1,6 +1,6 @@
 /**
  * Saved connection credentials and the agent key. Credentials record the API host that issued
- * them and are never sent anywhere else; files from before 1.1.0 (no host) are production's.
+ * them and are never sent anywhere else; a file that records no host is production's.
  * An agent key file that can't be read stops the bridge: a new key would leave the saved
  * connection unable to open anything sealed to the old one.
  */
@@ -20,7 +20,7 @@ export function serializeCredentials(accessToken: string, refreshToken: string |
   }) + '\n';
 }
 
-/** The key fingerprint a saved token file records (null for one written before 1.2.1, or unreadable). */
+/** The key fingerprint a saved token file records (null when it records none, or is unreadable). */
 export function savedKeyFingerprint(raw: string): string | null {
   try {
     const p = JSON.parse(raw.trim()) as { key_fingerprint?: unknown };
@@ -50,7 +50,7 @@ export function parseSavedCredentials(raw: string, apiHost: string): SavedCreden
     if (!isTokenShaped(parsed.access_token)) return null;
     creds = { access_token: parsed.access_token, refresh_token: typeof parsed.refresh_token === 'string' ? parsed.refresh_token : undefined, api_host: typeof parsed.api_host === 'string' ? parsed.api_host : undefined };
   } else {
-    if (!isTokenShaped(text)) return null;   // a bare token: a file from before refresh tokens
+    if (!isTokenShaped(text)) return null;   // a bare token, with no refresh token
     creds = { access_token: text };
   }
   const issuedBy = creds.api_host ?? PRODUCTION_HOST;

@@ -1,8 +1,8 @@
 // Credential files (agent token, agent private key) are readable by this OS user only: the
 // directory is 0700 and the file 0600. A write goes to a fresh temp file (created exclusively,
 // owner-only, flushed to disk) that is renamed into place, so a crash never leaves half a token
-// and a planted symlink is replaced rather than followed. A read re-tightens files older versions
-// left open.
+// and a planted symlink is replaced rather than followed. A read re-tightens a file whose
+// permissions are too open.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';

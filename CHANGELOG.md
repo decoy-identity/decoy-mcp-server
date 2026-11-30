@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.1
+
+- Memories have a title and one Markdown shape. The title is three to nine plain words saying what is true. The text states the fact first, then **Why:**, **Details:** and **Status:** when they have something to say, and ends with a **Source:** line; each part is its own short paragraph.
+- `add_memory` and `update_memory` return `style_notes` when a saved memory's text or title differs from that shape: a missing or weak title, an opening that is not the fact, one dense block, a missing **Source:** line, ids or codes in the text. The notes are advice, never quote the memory, and pages get none. The memory is saved either way.
+- A memory can be a document or a work item, marked with a `**Kind:** Document` or `**Kind:** Work item` line after its opening sentence. A document has a **Status:** line, a **Maintainer:** and `##` sections. A work item has a **State:** (ready, active, blocked, handoff, done or cancelled), an **Owner:**, **Blocked on:** when blocked, and **Continue here:**. Style notes name a missing line.
+- `get_memory` takes `outline: true` to list a memory's sections and `section` to read one. `update_memory` takes `section` to replace one `##` section or bold-label part and keeps the rest of the memory byte for byte, checked against the revision read.
+- The memories saved after an account or address is created have a title, such as "Account created for shop.example", state the fact first and end with a **Source:** line that gives the date in words. They name only a validated site host.
+- The README describes the local bridge alongside Decoy's hosted MCP connections.
+
 ## 1.9.0
 
 - `decoy run` gives a command saved secrets through named environment variables, masks its output and can obtain short-lived AWS credentials.
@@ -1027,7 +1036,7 @@ memory only; nothing new is written to disk.
   - **Saved and flagged (weak).** Anything else that is close: 0.80 or more by the local model
     (0.5 of their words in common with the basic engine); two or more subject words shared and
     one or two apart; only filler words apart ("The cat", "A cat"); one text saying what the
-    other says and more ("Lives in Lisbon", "Lives in Lisbon, Portugal": `next` then says how
+    other says and more ("Lives in Sampletown", "Lives in Sampletown, Exampleland": `next` then says how
     to keep the fuller one); or a strong signal filed under another subject. In a script
     written without spaces (Chinese, Japanese, Korean, Thai) the score only ever flags: there a
     save is held only when the digits alone differ, or a negation character on one side. A memory shown as a candidate, and the fact it is shown for, is cut

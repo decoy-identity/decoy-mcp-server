@@ -1,8 +1,9 @@
 // The local search index's vectors, kept between runs.
 //
 // The bridge searches memories on this machine with a local embedding model (src/memory-engine.ts).
-// Every new process used to embed every memory again: with a few hundred memories that is many
-// seconds, for the first search of every session, every one-shot `call` and every prompt hook.
+// Keeping the vectors means a new process does not embed every memory again: with a few hundred
+// memories that takes many seconds, for the first search of every session, every one-shot `call`
+// and every prompt hook.
 //
 // The vectors are kept in one file per connection key and model, encrypted with AES-256-GCM under a
 // key derived (HKDF-SHA256) from this connection's own private key, which already sits beside it

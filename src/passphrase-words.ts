@@ -1,8 +1,7 @@
 /**
  * Passphrase word list — GENERATED, do not hand-edit.
  *
- * Regenerate with: node scripts/gen-passphrase-words.mjs
- * Source: lib/word-pools.ts (deduplicated union of the curated pools, 3-9 letters, sorted).
+ * Source: the deduplicated union of Decoy's curated word pools, 3-9 letters, sorted.
  *
  * 1572 words = 10.62 bits per word. This list is public (it ships in
  * open source), so an attacker knows it exactly — the strength of a passphrase is purely

@@ -772,7 +772,7 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
       `This bridge never makes a new key for an existing connection: the connection would not know it, so nothing sealed to this agent could be opened. ${WAYS_BACK}`);
   }
   // Stopped only on positive evidence: both fingerprints known, and different. A token with no
-  // fingerprint (an earlier version wrote it) is accepted, and bound at the next save.
+  // fingerprint is accepted, and bound at the next save.
   if (savedAtOpen?.keyFingerprint && savedKey && savedAtOpen.keyFingerprint !== keyFingerprint(savedKey)) {
     throw new CredentialSetupError('The agent key does not match this connection: the saved token was issued for a different key, so nothing sealed to this agent ' +
       `could be opened with the one in ${keyFile}. Token: ${tokenFile}. ${WAYS_BACK}`);

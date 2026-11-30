@@ -3,7 +3,7 @@
 // the rules are unit-testable without the server.
 import { FixedRefusal } from './scrub.js';
 
-/** The original six — each lives in its own personal_* table. */
+/** The six built-in kinds, each stored in its own table. */
 export const LEGACY_PERSONAL_TYPES = ['email', 'phone', 'card', 'address', 'name', 'birthday'] as const;
 
 /** Generic kinds — all rows of the ONE personal_items table,

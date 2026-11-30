@@ -12,8 +12,8 @@
 //   delete  one field
 //   forUnlock  the fields account_unlock merges into custom_fields
 //
-// Every field opened here is checked against the row it was served as (lib/account-field-crypto
-// openAccountField): a blob moved to another row or account is skipped, never shown.
+// Every field opened here is checked against the row it was served as: a blob moved to another
+// row or account is skipped, never shown.
 
 import { waitingFromList, shownWaiting, retrySeconds, waitingLine, WaitingError, type Waiting } from './waiting.js';
 import { randomUUID } from 'node:crypto';

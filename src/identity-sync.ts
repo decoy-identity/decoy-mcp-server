@@ -19,7 +19,7 @@
  * site configured) goes through syncDetectedIdentity: once per connection, with its own fingerprint
  * in the same record, and only to a connection that shows the robot, or a known provider's matching
  * fallback on an already approved site. Decoy takes a site only from a connection that has none yet, or one on the same domain
- * as its own (lib/agent-icon-update.ts, ruling 2026-10-27 B); any other connection answers 409 and
+ * as its own; any other connection answers 409 and
  * keeps its site, and nothing more is sent or said. The detected icon is sent only when the
  * connection still shows the robot after that (no favicon could be fetched). A missing favicon is
  * retried once on a later UTC day; it is not recorded as a permanent success.
@@ -191,7 +191,7 @@ export async function syncDetectedIdentity(o: {
     const d = o.detected;
     if (!d?.client_uri) return 'nothing';
     const host = new URL(o.agentApiUrl).host;
-    // v2 reconsiders the old permanent "kept" record for a provider fallback with no favicon.
+    // Version 2 of the record: a provider fallback with no favicon is considered again.
     const fp = (extra: object) => crypto.createHash('sha256').update(JSON.stringify({ v: 2, detected: true, host, client_uri: d.client_uri, icon: d.icon ?? null, ...extra })).digest('hex');
     const notYetToday = fp({ absent: today(o.now) });
     const record = recordFor(o.stateFile, detectedKeyOf(o.connection ?? ''), fp({}), [notYetToday]);

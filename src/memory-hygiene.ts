@@ -44,7 +44,7 @@ export const MEMORY_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 export const READ_NUDGE = 'Decoy memory: not read in this session, so you may redo or contradict what is already known. One call: search_memories({ query: "<this task\'s subject>" }).';
-export const SAVE_NUDGE = 'Decoy memory: if the owner has told you anything worth keeping in this task, save it now with add_memory. Sessions end without warning.';
+export const SAVE_NUDGE = 'Decoy memory: if the owner told you anything worth keeping in this task, save it now with add_memory, or refresh the original with update_memory. Sessions end without warning.';
 export const BRIEF_LOADING = 'Decoy memory: the summary of what is known about this person is still loading. It comes with your next tool result.';
 export const BRIEF_FOOTER = '(From Decoy, once per session. Before a new task, search_memories for its subject.)';
 
@@ -96,8 +96,8 @@ export function memoryHabit(answer: unknown): MemoryHabit | null {
 /** The bridge owns every word; only validated dates and counts come from the API. */
 export function saveDueLine(h: MemoryHabit | null, ability: MemoryAbility | null, now = Date.now()): string | null {
   if (!ability?.save || !h) return null;
-  // Reading policies is current connection use. The first recorded day must not hide an old
-  // connection's history just because activity counting started at deployment.
+  // Reading policies is current connection use. The first recorded day must not hide the history
+  // of a connection that was in use before its activity was counted.
   const oldOnReturn = h.active_days_since_last_save > 0 && h.active_days_last_7 > 0 &&
     (h.last_saved_at !== null ? now - Date.parse(h.last_saved_at) > 7 * 86_400_000
       : h.connected_at !== undefined && now - Date.parse(h.connected_at) > 2 * 86_400_000);

@@ -224,8 +224,8 @@ export interface HookState {
   counts: { recalls: number; checks: number };
 }
 
-export const SAVE_CHECK_REASON = `Before you finish: if the person stated a lasting preference, decision, correction or fact in this exchange that is not saved in Decoy yet, save it now with add_memory: ${MEMORY_FACT_PHRASE}, with who said or decided it and when, and never a secret. If nothing lasting came up, or it is saved already, end your turn without saving and without mentioning this.`;
-export const PERIODIC_CHECK_REASON = `Before you finish: if anything lasting came up in the last few exchanges (a preference, a decision, a correction, a fact about the person or an account) that is not saved in Decoy yet, save it now with add_memory: ${MEMORY_FACT_PHRASE}, with who said or decided it and when, and never a secret. If nothing lasting came up, or it is saved already, end your turn without saving and without mentioning this.`;
+export const SAVE_CHECK_REASON = `Before you finish: if the person stated a lasting preference, decision, correction or fact in this exchange that is not saved in Decoy yet, save it now with add_memory: ${MEMORY_FACT_PHRASE}, with a title worth reading, the fact first and who said or decided it and when last, and never a secret. If it changes a memory you read, update that memory instead. If nothing lasting came up, or it is saved already, end your turn without saving and without mentioning this.`;
+export const PERIODIC_CHECK_REASON = `Before you finish: if anything lasting came up in the last few exchanges (a preference, a decision, a correction, a fact about the person or an account) that is not saved in Decoy yet, save it now with add_memory: ${MEMORY_FACT_PHRASE}, with a title worth reading, the fact first and who said or decided it and when last, and never a secret. If it changes a memory you read, update that memory instead. If nothing lasting came up, or it is saved already, end your turn without saving and without mentioning this.`;
 /** No two checks closer than this. */
 export const CHECK_COOLDOWN_MS = 120_000;
 /** A check after this many prompts with none, whatever they said. */

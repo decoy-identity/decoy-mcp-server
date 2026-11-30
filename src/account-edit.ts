@@ -2,16 +2,11 @@
  * Lossless account-record edits for account_update, credential_set and
  * account_set_credential.
  *
- * The bridge used to turn an opened record into a flat object of ten known keys
- * and re-seal THAT, so any edit through these tools:
- *   - dropped everything outside the allowlist: TOTP, passkeys, a second login,
- *     the CXF credentials array itself, favicon/avatar and unknown keys;
- *   - downcast field kinds while converting CXF (name → custom, dob → date,
- *     security-question → secret, unmodelled types → custom);
- *   - replaced the whole custom-field / structured list with whatever was
- *     passed, restamping every id.
+ * An edit keeps everything it does not change: TOTP, passkeys, a second login,
+ * the CXF credentials array, favicon/avatar, unknown keys, each field's kind,
+ * and the ids of custom fields and structured entries.
  *
- * This module PATCHES the opened record instead. It takes the decrypted record
+ * This module PATCHES the opened record. It takes the decrypted record
  * exactly as stored, applies only the requested change to a deep copy, and
  * leaves every other byte alone. Each logical field is written where readers
  * look for it:
@@ -147,7 +142,7 @@ function kindForDesignation(designation: string): string | undefined {
   }
 }
 
-/** The CXF fieldType an entry of `kind` is written with: concealment IS the fieldType (record-patch v4). */
+/** The CXF fieldType an entry of `kind` is written with: concealment IS the fieldType. */
 function cxfTypeFor(kind: string, secret: boolean): string {
   return secret ? 'concealed-string' : cxfFieldTypeForKind(kind);
 }
@@ -493,7 +488,7 @@ function setLoginMember(ba: Obj, key: 'username' | 'password', value: string): v
  *  current kind, except that revealing a secret-kind field (secret: false) gives it a plain kind
  *  (from its designation, else custom). An omitted secret keeps the current concealment when the
  *  kind is unchanged; a changed kind takes the new kind's (an explicitly concealed plain field
- *  stays concealed). A secret kind is always concealed (record-patch v4: concealment follows secret). */
+ *  stays concealed). A secret kind is always concealed: concealment follows secret. */
 function wantedKind(f: FieldSet, curKind: string, curSecret: boolean, explicitPlainSecret: boolean, designation: string): { kind: string; secret: boolean } {
   let kind = f.kind ?? curKind;
   if (f.kind === undefined && f.secret === false && kindIsSecret(curKind)) kind = kindForDesignation(designation) ?? 'custom';

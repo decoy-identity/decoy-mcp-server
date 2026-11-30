@@ -15,7 +15,7 @@ export interface ApiConfig { agentApiUrl: string; connectFrontendUrl: string; ap
 
 export function resolveApiConfig(env: Record<string, string | undefined>): ApiConfig {
   if (env.DEV_MODE !== undefined && env.DEV_MODE !== '') {
-    throw new ConfigError('DEV_MODE', 'DEV_MODE was removed in decoy-mcp-server 1.1.0. To use another Decoy environment, set ' +
+    throw new ConfigError('DEV_MODE', 'DEV_MODE is not a setting of this bridge. To use another Decoy environment, set ' +
       'DECOY_AGENT_API_URL (and DECOY_CONNECT_URL), and keep its credentials in a separate HOME from production.');
   }
   const raw = (env.DECOY_AGENT_API_URL ?? '').trim() || DEFAULT_API_URL;

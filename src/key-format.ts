@@ -4,8 +4,7 @@
 // key-format: wrap
 //
 // Key ids, the pairing QR, and the seal and wrap readers: the same formats byte for byte as the
-// Decoy API's, checked against the same sha-pinned vectors (key-id.vectors.json,
-// pairing-qr.vectors.json, seal.vectors.json and wrap.vectors.json). This module reads seals and
+// Decoy API's, checked against the same sha-pinned test vectors. This module reads seals and
 // wraps; it writes neither.
 //   key id     = base64url, no padding, of SHA-256 over the public key's canonical SubjectPublicKeyInfo DER;
 //                for a 32-byte symmetric key, of HMAC-SHA256 of the key over decoy/key-id/symmetric
@@ -270,7 +269,7 @@ export class PairingQrError extends Error {
   }
 }
 
-/** The format version this reader and writer know. A QR with no v is version 1 (written before v existed). */
+/** The format version this reader and writer know. A QR with no v is version 1. */
 export const PAIRING_QR_VERSION = '1';
 /** The longest QR or link read; anything longer is refused before it is parsed. */
 export const PAIRING_QR_MAX_LENGTH = 512;

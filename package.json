@@ -1,6 +1,6 @@
 {
   "name": "decoy-mcp-server",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "mcpName": "me.decoys/decoy",
   "description": "Local MCP bridge for Decoy's encrypted memory and account vault, shared across approved AI agents. This package decrypts on the machine running it. Decoy also offers hosted MCP connections in trusted secure enclaves; see https://www.decoys.me/agents for current connection options.",
   "author": "Decoy (https://decoys.me)",

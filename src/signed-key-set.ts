@@ -2,8 +2,7 @@
 //
 // The bridge's readers of canonical JSON, signatures and key sets (the key format spec's
 // canonical-json, signature and key-set), version 1: the same formats byte for byte as the Decoy
-// API's, checked against the same sha-pinned vectors (canonical-json.vectors.json,
-// signature.vectors.json and key-set.vectors.json).
+// API's, checked against the same sha-pinned test vectors.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { canonicalSpki, isKeyId, keyIdFromSpki, keyKind, SEAL_FORMAT_BYTE, SEAL_OVERHEAD_BYTES, SEAL_VERSION } from './key-format.js';
 

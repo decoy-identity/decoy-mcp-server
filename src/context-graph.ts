@@ -6,14 +6,13 @@
 //     (modelcontextprotocol/servers, src/memory/index.ts)
 //   - one memory per graph object (entity, observation, relation), each with its own random
 //     key (Access v2): sealed as a VAULT SealedBlob, the key wrapped to the owner, to this
-//     agent, and to every other connection whose grant reaches it (lib/memory-access, ported
-//     in memory-access.ts). `row_id` rides inside the ciphertext and is checked on open.
+//     agent, and to every other connection whose grant reaches it (memory-access.ts). `row_id` rides inside the ciphertext and is checked on open.
 //   - a memory says what it is about — the user, a topic (its entity row id) or an account
 //     (its id; never the account's name) — and that, with its categories, decides who reads it
 //   - reads also merge the rows of the older per-space store (the Me space and account spaces)
 //     until the owner's phone migrates them; nothing new is written there
 //
-// Decoy rules layered on top (spec 4 and 6.4):
+// Decoy rules layered on top:
 //   - each granted account is an entity (`entityType` "account"), provided, not created.
 //   - saving takes the "Save memories" grant. Read & write on a memory is the whole rule for changing
 //     it — its text, topic and categories — and for deleting it, whoever saved it; the server
@@ -462,7 +461,7 @@ export class ContextGraph {
         if (row.skid !== info.skid) continue;
         try {
           const value = this.deps.openVault(row.ciphertext, key);
-          // The ids inside the ciphertext bind it to this row in this space (spec 5.1).
+          // The ids inside the ciphertext bind it to this row in this space.
           if (value.space_id !== info.id || value.row_id !== row.id) continue;
           opened.push({ row, space: info, value, key });
         } catch { /* unreadable row: skip, as the reference skips a corrupt line */ }
