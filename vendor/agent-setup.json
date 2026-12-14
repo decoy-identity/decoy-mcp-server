@@ -162,7 +162,7 @@
     }
   ],
   "refresh": {
-    "version": "2026-11-28",
+    "version": "2026-11-30",
     "prompt": "Bring my Decoy up to date.\n\n1. First, find any saved or active Decoy connection. Test it by reading its access. Reuse it if it works. Never start a new one before checking.\n2. Follow https://www.decoys.me/agent-setup.txt to install Decoy here if missing, or update it to the latest version (restart if needed). Test again. Only if no connection works, send me one approval link including memories, and wait for my approval.\n3. Follow the check in https://www.decoys.me/agent-guidance.json and the pages it calls for. Learn every Decoy tool you have, new ones too, and use them. Work within the access I approve; ask for more on the same connection. Blocked from decoys.me? Ask me to allow it.\n4. List my topics. Each has one page: the memory titled with its name. Use https://www.decoys.me/agent-memories.md#pages to create missing pages, link each topic's memories, and state what changed. Put each memory on no topic and no account in its place: link facts about me from \"You\"; file others under a fitting topic, new only if none fits.\n5. Catch up on everything that should be in Decoy and isn't: lasting facts about me, one per memory, each in its place; every account you use that isn't in Decoy; anything else Decoy keeps for me.\n6. Reuse or set up one daily routine. Schedule it if possible, else run it daily while we work. Save the day's facts, correct each out-of-date memory and refresh every page.\n7. Briefly report changes, anything blocked, and when the routine runs (with time zone)."
   },
   "connector": "https://enclave.connect.decoys.me/mcp",

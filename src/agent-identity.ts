@@ -63,6 +63,8 @@ export const KNOWN_AGENTS: Readonly<Record<string, { uri: string; icon: AgentIco
   vscode: { uri: 'https://code.visualstudio.com', icon: 'code' },
   // The same sites Decoy's hosted connector names these apps by.
   chatgpt: { uri: 'https://chatgpt.com', icon: 'chat-circle' },
+  dot: { uri: 'https://chatgpt.com', icon: 'chat-circle' },
+  dots: { uri: 'https://chatgpt.com', icon: 'chat-circle' },
   grok: { uri: 'https://grok.com', icon: 'sparkle' },
   muse: { uri: 'https://muse.ai', icon: 'sparkle' },
   antigravity: { uri: 'https://antigravity.google', icon: 'code' },
@@ -131,6 +133,7 @@ const word = (w: string) => new RegExp(`(^|[-./@])(?:${w})($|[-./@])`);
  * Meta AI, an xAI or OpenAI SDK) and no word inside another word.
  */
 const SITE_NAMES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^dots?$/, 'dot'],
   [word('claude-code'), 'claude-code'],
   [word('cursor'), 'cursor'],
   [word('codex'), 'codex'],
@@ -205,6 +208,7 @@ export function pairingIdentity(env: Env, detected: DetectedAgent | null, firstP
 /** Who is pairing, in the body of POST /api/connect: the asks are added by pairingRequestBody (index.ts). */
 export function pairingBase(o: {
   name: string; publicKeySpki: string; clientId?: string | null; identity: AgentIdentity;
+  continuity?: { spki: string; sig: string }; reconnectIntent?: boolean;
   /** The client id was made for this pairing: a first pairing, never a Reconnect. */
   newClientId?: boolean;
 }): Record<string, unknown> {
@@ -215,6 +219,8 @@ export function pairingBase(o: {
     ...(o.clientId && { client_id: o.clientId }),
     ...(o.identity.client_uri && { client_uri: o.identity.client_uri }),
     ...(o.identity.icon ? { icon: o.identity.icon } : o.clientId && !o.newClientId ? {} : { icon: DEFAULT_AGENT_ICON }),
+    ...(o.continuity && { continuity: o.continuity }),
+    ...(o.reconnectIntent && { reconnect_intent: true }),
   };
 }
 

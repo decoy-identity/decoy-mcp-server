@@ -6,7 +6,7 @@
 //     (modelcontextprotocol/servers, src/memory/index.ts)
 //   - one memory per graph object (entity, observation, relation), each with its own random
 //     key (Access v2): sealed as a VAULT SealedBlob, the key wrapped to the owner, to this
-//     agent, and to every other connection whose grant reaches it (memory-access.ts). `row_id` rides inside the ciphertext and is checked on open.
+//     agent. `row_id` rides inside the ciphertext and is checked on open.
 //   - a memory says what it is about — the user, a topic (its entity row id) or an account
 //     (its id; never the account's name) — and that, with its categories, decides who reads it
 //   - reads also merge the rows of the older per-space store (the Me space and account spaces)
@@ -30,12 +30,15 @@
 // an agent that reaches none makes its own. Same-name topics are shown together by name (never
 // merged); an exact normalized name reuses the oldest reachable one.
 
+import { REFRESH_WIRE_FIELDS } from './memory-refresh.js';
 import { waitingFromList, type Waiting } from './waiting.js';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SubscribeRequestSchema, UnsubscribeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createHash, createPublicKey, publicEncrypt, randomBytes, randomUUID, createCipheriv, constants, type KeyObject } from 'node:crypto';
-import { ownSelectors, viaForSelectors, viaHeld, withV2Deletes, type MemoryFacts, type MemorySelectors, type ServedPermission } from './memory-access.js';
+import { ownSelectors, viaForSelectors, viaHeld, withV2Deletes, type MemoryFacts, type ServedPermission } from './memory-access.js';
+import { SHARED_MEMORY_NARROWING } from './credentials.js';
+import type { RecipientKeyTrust } from './recipient-trust.js';
 import { gatedRegister } from './register-tools.js';
 import { MEM0_CATEGORIES } from './memory-engine.js';
 
@@ -47,6 +50,7 @@ export type ApiCall = <T = unknown>(path: string, method?: string, body?: Record
 
 export interface ContextGraphDeps {
   call: ApiCall;
+  trust: Pick<RecipientKeyTrust, 'ownerKey'>;
   /** Unwrap a headerless RSA-OAEP envelope with this agent's private key → raw bytes. */
   unwrap: (wrappedBase64: string) => Buffer;
   /** This agent's public key (SPKI DER, base64) — for the wrap it keeps of a key it creates. */
@@ -225,6 +229,7 @@ export interface MemoryChange {
   note?: string;
   /** The page's Did you know line. Omitted keeps it; blank removes it. */
   hook?: string;
+  editKind?: 'refresh'; guidanceKey?: string;
   categories?: string[]; addCategories?: string[]; topic?: TopicSpec | null; expectedRev?: number;
   /** Decides, from the memory as this edit would leave it and everything this connection reads,
    *  whether the edit goes ahead as asked, goes ahead with no categories (`untag`), or is refused
@@ -342,13 +347,6 @@ function cleanLine(raw: unknown, max: number): string | undefined {
   }
   return out || undefined;
 }
-interface Grantees {
-  owner_public_key: string | null;
-  grantees: { token_id: string; public_key: string; selectors: MemorySelectors }[];
-  /** This connection's own reach: its own wrap carries the read reasons it holds, beside the `self` the server adds. */
-  self?: { token_id: string; selectors: MemorySelectors };
-}
-
 /** One observation row as a memory (mem0's unit): the fact, where it sits, who wrote it. */
 export interface MemoryRecord {
   id: string;
@@ -730,14 +728,13 @@ export class ContextGraph {
     };
   }
 
-  /** Seal each row under its own key and save it: wrapped to the owner, to this agent, and to every
-   *  other connection whose grant reaches it (no grant is needed to save). */
+  /** Seal each row under its own key, wrapped to the owner and to this agent. */
   private async saveRows(rows: NewRow[], origin?: 'activity'): Promise<void> {
     if (!rows.length) return;
-    const keys = await this.deps.call<Grantees>('/context/memory-grantees');
-    if (!keys.owner_public_key) throw new Error('The account owner has not finished key setup on a device yet, so context cannot be stored.');
+    const selectors = ownSelectors(await this.ownPerms(), 'read');
     // A topic, its link and its first memories go in ONE request (rows are queued in that order).
     for (let i = 0; i < rows.length; i += 200) {
+      const owner = await this.deps.trust.ownerKey('/context/memory-grantees');
       const batch = rows.slice(i, i + 200).map(r => {
         const key = randomBytes(32);
         const kid = skidOf(key);
@@ -746,14 +743,11 @@ export class ContextGraph {
         return {
           id: r.id, kid, ...(origin ? { origin } : {}),
           ciphertext: this.deps.sealVault({ v: 2, row_id: r.id, ...r.value }, key),
-          owner_wrap: sealEnvelopeForOwner(key.toString('base64'), keys.owner_public_key!),
+          owner_wrap: sealEnvelopeForOwner(key.toString('base64'), owner),
           self_wrap: wrapKeyForRecipient(key, this.deps.ownPublicKey),
           // The read reasons this connection holds on it now; the server adds `self` to its own wrap.
-          ...(keys.self ? { self_via: viaForSelectors(keys.self.selectors, facts) } : {}),
-          grantee_wraps: keys.grantees.flatMap(t => {
-            const via = viaForSelectors(t.selectors, facts);
-            return via.length ? [{ token_id: t.token_id, via, wrapped_key: wrapKeyForRecipient(key, t.public_key) }] : [];
-          }),
+          self_via: viaForSelectors(selectors, facts),
+          grantee_wraps: [],
         };
       });
       await this.postOnce({ rows: batch });
@@ -1628,8 +1622,7 @@ export class ContextGraph {
    *
    *  Who may read it afterwards: when a label is REMOVED (a category, its topic or an account) the
    *  key is rotated and wrapped only to the new audience, so the old audience loses it at once.
-   *  Adding labels keeps the key; its author wraps it to the newly eligible, and the owner's phone
-   *  (nudged by every edit) shares it with anyone else the new labels reach. */
+   *  Adding labels keeps the key; the owner's devices share it with the newly eligible. */
   async editMemory(id: string, change: MemoryChange): Promise<MemoryEdit> {
     return this.withLock(async () => {
       const g = await this.load();
@@ -1637,6 +1630,7 @@ export class ContextGraph {
       const record = o && this.recordsOf(g).find(r => r.id === id);
       if (!o || !record) throw new Error(`Memory ${id} not found`);
       ContextGraph.checkRev(record, change.expectedRev);
+      if (change.editKind === 'refresh' && o.space) throw new Error('A refresh requires a memory in the row store.');
       let topic: TopicResult | null | undefined;
       const created: NewRow[] = [];
       if (change.topic !== undefined) {
@@ -1669,7 +1663,15 @@ export class ContextGraph {
         }
         throw err;
       }
-      if (created.length) await this.saveRows(created);
+      if (created.length) {
+        const labels = ContextGraph.nextLabels(record, change, topic);
+        const before = ContextGraph.grantLabels(record.categories ?? [], record.about);
+        const after = ContextGraph.grantLabels(labels.categories, labels.about);
+        if (!o.space && before.some(label => !after.includes(label))) {
+          throw new Error('Create the new topic separately before narrowing this memory. Nothing was changed.');
+        }
+        await this.saveRows(created);
+      }
       // Where the memory's topic hangs, for the result's `filed`.
       const filedUnder = topic === undefined ? record.topic : topic;
       const parent = filedUnder ? (topic?.parent ?? ContextGraph.parentOf(g, filedUnder.id)) : undefined;
@@ -1677,6 +1679,7 @@ export class ContextGraph {
         const edit = await this.applyEdit(g, id, change, topic, perms);
         return { ...edit, ...(topic !== undefined ? { topic } : {}), ...(parent ? { parent } : {}) };
       } catch (err) {
+        if (change.editKind === 'refresh') throw err;
         if (definitelyRefused(err)) {
           // Refused outright (a racing write, a grant gone): nothing was written, so the topic made for it goes too.
           if (await this.forgetRows(created) && topic && err instanceof Error) {
@@ -1861,73 +1864,35 @@ export class ContextGraph {
 
     // Labels decide who reads it; `user` grants nothing, so only categories, topics and accounts count.
     const before = ContextGraph.grantLabels(oldCats, record.about), after = ContextGraph.grantLabels(cats, newAbout);
-    const removed = before.filter(l => !after.includes(l)), added = after.filter(l => !before.includes(l));
+    const removed = before.filter(l => !after.includes(l));
     const factsOf = (c: string[], about: string[]): MemoryFacts => ({ row_id: id, kind: 'observation', categories: c, about });
 
     if (removed.length) {
-      // Narrowed: a new key, wrapped to the owner, to itself and to every connection that reads it
-      // now — except those that read it only by a removed label — swapped in atomically: every wrap
-      // of the old key goes with it. The server refuses a new key that leaves a current holder out
-      // (409 HOLDERS_MISSING, naming each with its key and reasons): those are wrapped and it is
-      // sent once more, so a narrowing never cuts off anyone it should not.
-      const keys = await this.deps.call<Grantees>('/context/memory-grantees');
-      if (!keys.owner_public_key) throw new Error('The account owner has not finished key setup on a device yet, so context cannot be stored.');
+      // The server refuses the rotation if another holder still needs a wrap. Only the owner can
+      // finish that narrowing.
+      const own = perms ?? await this.ownPerms();
+      const owner = await this.deps.trust.ownerKey('/context/memory-grantees');
       const key = randomBytes(32), kid = skidOf(key);
       const facts = factsOf(cats, newAbout);
-      const wraps = keys.grantees.flatMap(t => {
-        const via = viaForSelectors(t.selectors, facts);
-        return via.length ? [{ token_id: t.token_id, via, wrapped_key: wrapKeyForRecipient(key, t.public_key) }] : [];
-      });
-      const own = perms ?? await this.ownPerms();
       const body = {
         id, expected_rev: record.rev, kid, ciphertext: this.deps.sealVault(value, key),
-        owner_wrap: sealEnvelopeForOwner(key.toString('base64'), keys.owner_public_key),
+        owner_wrap: sealEnvelopeForOwner(key.toString('base64'), owner),
         self_wrap: wrapKeyForRecipient(key, this.deps.ownPublicKey),
         self_via: viaForSelectors(ownSelectors(own, 'read'), facts),
         removed_reasons: removed,
-        grantee_wraps: wraps,
+        grantee_wraps: [],
       };
-      let res: { rev: number; updated_at: string };
-      try {
-        res = await this.deps.call<{ rev: number; updated_at: string }>('/context/memories', 'PUT', body);
-      } catch (err) {
-        const e = err as { code?: string; missing?: unknown };
-        if (e?.code !== HOLDERS_MISSING || !Array.isArray(e.missing)) this.putFailed(err, record);
-        for (const h of e.missing as { token_id?: unknown; public_key?: unknown; via?: unknown }[]) {
-          if (typeof h?.token_id !== 'string' || typeof h.public_key !== 'string' || !Array.isArray(h.via)) continue;
-          // Never a removed label, whatever the answer names: a holder left with no reason gets no new key.
-          // `self` is kept: the server names it only for a key of the memory's saver while the saver
-          // holds Save memories (access v3), and keeps it only for such a key.
-          const via = h.via.filter((v): v is string => typeof v === 'string' && !removed.includes(v)
-            && !(v.startsWith('and:') && v.slice(4).split('+').some(x => removed.includes(x))));
-          if (!via.length) continue;
-          const at = wraps.findIndex(x => x.token_id === h.token_id);
-          const wrap = { token_id: h.token_id, via: [...new Set([...(at >= 0 ? wraps[at].via : []), ...via])], wrapped_key: wrapKeyForRecipient(key, h.public_key) };
-          if (at >= 0) wraps[at] = wrap; else wraps.push(wrap);
-        }
-        res = await this.put('/context/memories', { ...body, grantee_wraps: wraps }, record);
-      }
+      const res = await this.put('/context/memories', body, record);
       this.keyCache.set(`${id}:${kid}`, key);
       o.key = key; o.row.kid = kid;
       return { record: result(res.rev, res.updated_at), rotated: true };
     }
 
-    const res = await this.put('/context/memories', { id, expected_rev: record.rev, ciphertext: this.deps.sealVault(value, o.key) }, record);
-    if (added.length) {
-      // Widened: same key, wrapped by this writer to every connection that now reaches it for a new
-      // reason (the server keeps only reasons this writer holds write on, which the check above
-      // made sure of). The edit is saved: sharing it is best effort (the edit nudged the owner's phone too).
-      const keys = await this.deps.call<Grantees>('/context/memory-grantees').catch(() => ({ owner_public_key: null, grantees: [] }) as Grantees);
-      const oldFacts = factsOf(oldCats, record.about), newFacts = factsOf(cats, newAbout);
-      const wraps = keys.grantees.flatMap(t => {
-        const was = viaForSelectors(t.selectors, oldFacts), now = viaForSelectors(t.selectors, newFacts);
-        return now.some(v => !was.includes(v)) ? [{ token_id: t.token_id, via: now, wrapped_key: wrapKeyForRecipient(o.key, t.public_key) }] : [];
-      });
-      if (wraps.length) {
-        // Best effort: the edit is saved; the owner's phone shares anything missed (the edit nudged it).
-        await this.deps.call('/context/memory-wraps', 'POST', { row_id: id, kid: o.row.kid, wraps }).catch(() => {});
-      }
-    }
+    const body = { id, expected_rev: record.rev, ciphertext: this.deps.sealVault(value, o.key),
+      ...(change.editKind === 'refresh' ? { [REFRESH_WIRE_FIELDS.editKind]: 'refresh', [REFRESH_WIRE_FIELDS.guidanceKey]: change.guidanceKey } : {}) };
+    const res = change.editKind === 'refresh'
+      ? await this.deps.call<{ rev: number; updated_at: string }>('/context/memories', 'PUT', body)
+      : await this.put('/context/memories', body, record);
     return { record: result(res.rev, res.updated_at), rotated: false };
   }
 
@@ -1944,7 +1909,7 @@ export class ContextGraph {
     const e = err as { status?: number; code?: string; current_rev?: number; message?: string };
     if (e?.code === MEMORY_MOVING) throw ContextGraph.moving(err);
     if (e?.code === HOLDERS_MISSING) {
-      throw Object.assign(new Error('Decoy could not give the new key to every connection that reads this memory (they changed meanwhile). Nothing was changed; read it again and retry.'),
+      throw Object.assign(new Error(SHARED_MEMORY_NARROWING),
         { status: 409, code: HOLDERS_MISSING });
     }
     if (e?.code === 'REV_CONFLICT' || (e?.status === 409 && !e?.code) || /REV_CONFLICT/.test(String(e?.message))) {

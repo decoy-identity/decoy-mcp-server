@@ -46,7 +46,7 @@ import path from 'node:path';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, randomBytes, type KeyObject } from 'node:crypto';
 import { keyIdFromSpki } from './key-format.js';
 import { readSecretFile, writeSecretFile, writeSecretFileIn, readSecretFileIn, removeLeftoverTemps, withFileLock, LOCK_STALE_MS, LockError, type NotHeld, SecretFileError, SecretDirError, findLooseModes, looseModeWarning } from './secret-file.js';
-import { parseSavedCredentials, parseKeyFile, serializeCredentials, savedKeyFingerprint, isTokenShaped, type AgentKeyPair, type SavedCredentials } from './credentials.js';
+import { parseSavedCredentials, parseKeyFile, serializeCredentials, savedKeyFingerprint, isTokenShaped, credentialTrust, carriesRecipientTrust, pairingTrust, readTrustSidecar, trustFields, type AgentKeyPair, type RecipientTrust, type SavedCredentials } from './credentials.js';
 import { DEFAULT_API_URL } from './api-config.js';
 
 export const CONNECTION_ENV = {
@@ -125,6 +125,7 @@ export interface BoundCredentials {
   /** The access token in the environment when it was written (the one this file's pair replaced). */
   supersededAccessToken: string;
   clientId?: string;
+  trust?: RecipientTrust;
 }
 
 /** The credentials file's contents. Holds tokens; never the key (only its public fingerprint). */
@@ -136,17 +137,21 @@ export function serializeBoundCredentials(b: BoundCredentials): string {
     key_fingerprint: keyFingerprint(b.keyPair),
     supersedes: sha256(b.supersededAccessToken),
     ...(b.clientId && { client_id: b.clientId }),
+    ...trustFields(b.trust),
   }) + '\n';
 }
 
+/** Writes an approved pairing's continuity key; returns the file it wrote, or null when it was already there. */
+export type SaveContinuity = () => string | null;
 export type ConnectionSource = 'files' | 'environment' | 'environment-token' | 'credentials-file' | 'none';
 
 /** What DECOY_CREDENTIALS_FILE holds when it is the whole connection: the saved files' fields in one object. */
-export function serializeWholeConnection(accessToken: string, refreshToken: string | undefined, apiHost: string, keyPair: AgentKeyPair, clientId?: string): string {
+export function serializeWholeConnection(accessToken: string, refreshToken: string | undefined, apiHost: string, keyPair: AgentKeyPair, clientId?: string, trust?: RecipientTrust): string {
   return JSON.stringify({
     access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }), api_host: apiHost,
     key_fingerprint: keyFingerprint(keyPair), publicKeySpki: publicKeyOf(keyPair.privateKeyPem), privateKeyPem: keyPair.privateKeyPem,
     ...(clientId && { client_id: clientId }),
+    ...trustFields(trust),
   }) + '\n';
 }
 
@@ -178,6 +183,10 @@ export interface Connection {
   /** Why the connection in use is held only in memory (an approved pairing or renewal that could not be
    *  written), or null when it is saved. While set, the connection ends when the bridge stops. */
   unsaved(): string | null;
+  /** True while the saved files cannot continue what is held only in memory: an approved pairing never
+   *  saved, or a renewal whose saved token was replaced meanwhile. False for a renewal the saved files
+   *  still hold the connection of, and when nothing is unsaved. */
+  unsavedLost(): boolean;
   /** Try again to write a pairing or renewal held in memory (the same checks and lock as its first save). true = saved, or nothing to save. */
   retrySave(): Promise<boolean>;
   /** True for a --reconnect: pair again although a token is saved. The saved token is not
@@ -191,8 +200,10 @@ export interface Connection {
    *  pairing's new key goes in just before, its client id just after. It waits out a lock that is
    *  merely recent, without blocking. Rejects, with nothing on disk changed, when the pairing must not be used here
    *  (another account, another pairing saved meanwhile). { saved: false } = it could not be
-   *  written: nothing on disk changed, the pair is kept in memory for this process, and the log says why. */
-  commitPairing(accessToken: string, refreshToken?: string): Promise<{ saved: boolean }>;
+   *  written: nothing on disk changed, the pair is kept in memory for this process, and the log says why.
+   *  `saveContinuity` writes the new connection's continuity key just before the credentials, under the same
+   *  lock and with the same retries; it returns the file it wrote, which is removed again if the credentials are not. */
+  commitPairing(accessToken: string, refreshToken?: string, trust?: RecipientTrust, saveContinuity?: SaveContinuity): Promise<{ saved: boolean }>;
   /** Every token this process has held (from memory, never a file read), for cutting them out of output. */
   known(): string[];
   /** The pairing was not approved (denied, expired, stopped). Nothing was written; this says so. */
@@ -313,6 +324,7 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
     adoptable: () => null,
     known,
     unsaved: () => null,
+    unsavedLost: () => false,
     retrySave: async () => true,
     reconnecting: false,
     commitPairing: async (): Promise<never> => { throw new CredentialSetupError(`This connection does not pair. ${UNCHANGED}`); },
@@ -362,7 +374,8 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
       if (typeof p.client_id === 'string' && pinnedClientId !== undefined && p.client_id !== pinnedClientId) {
         return refuseFile(`it was written for a different ${E.clientId}`);
       }
-      return { access_token: p.access_token, ...(typeof p.refresh_token === 'string' && p.refresh_token ? { refresh_token: p.refresh_token } : {}) };
+      const trust = opts.logout ? undefined : credentialTrust(p);
+      return { access_token: p.access_token, ...(typeof p.refresh_token === 'string' && p.refresh_token ? { refresh_token: p.refresh_token } : {}), ...(trust && { trust }) };
     };
     const first = readSink();   // refuse a wrong file now, not at the first renewal
     info(first
@@ -374,21 +387,29 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
         'When the access token expires, pair again with --reconnect on a machine that has this connection\'s key file, and choose Reconnect in the Decoy app.');
     }
     let memory: SavedCredentials | null = null;   // a save with no file to write to: this process only
+    const readTrust = () => readTrustSidecar(readSecretFile(path.join(dir, 'trust.json')));
     note(first?.access_token, first?.refresh_token);
     return {
       source: 'environment', keyPair, paths, clientId, clientIdIsNew, ...notPairing,
       credentials: () => memory ?? readSink() ?? { access_token: envToken!, ...(envRefresh && { refresh_token: envRefresh }) },
       // The credentials file is bound to this key and these tokens (readSink refuses any other), so what it holds is this connection's.
       adoptable: (failedBearer) => {
-        try { const c = memory ?? readSink(); note(c?.access_token, c?.refresh_token); return c && c.access_token !== failedBearer ? { adopt: c.access_token } : null; }
+        try { readTrust(); const c = memory ?? readSink(); note(c?.access_token, c?.refresh_token); return c && c.access_token !== failedBearer ? { adopt: c.access_token } : null; }
         catch { return { mismatch: true as const }; }
       },
-      canRenew: () => sink !== undefined && !!(readSink()?.refresh_token ?? envRefresh),
+      canRenew: () => {
+        if (sink === undefined) return false;
+        readTrust();
+        return !!(readSink()?.refresh_token ?? envRefresh);
+      },
       save: (accessToken, refreshToken) => {
         note(accessToken, refreshToken);
         if (!sink) { memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) }; return; }
         try {
-          writeSecretFileIn(sink, serializeBoundCredentials({ accessToken, refreshToken, apiHost, keyPair, supersededAccessToken: envToken!, clientId: pinnedClientId }), { privateDirectory: true });
+          readTrust();
+          const current = readSink();
+          if (!carriesRecipientTrust(first?.trust, current?.trust)) throw new Error('unreadable trust');
+          writeSecretFileIn(sink, serializeBoundCredentials({ accessToken, refreshToken, apiHost, keyPair, supersededAccessToken: envToken!, clientId: pinnedClientId, trust: current?.trust }), { privateDirectory: true });
           log(`[Decoy] Saved the renewed token to ${E.credentialsFile} (${sink}). Keep that file: it now holds the only working refresh token.`);
         } catch {
           memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) };
@@ -452,7 +473,8 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
       }
       if (p.client_id !== undefined && (typeof p.client_id !== 'string' || !CLIENT_ID_OK.test(p.client_id))) return refuse('its client_id is not a valid stable client identity');
       if (p.client_id && pinnedClientId && p.client_id !== pinnedClientId) return refuse(`its client_id differs from ${E.clientId}`);
-      return { credentials: { access_token: p.access_token, ...(typeof p.refresh_token === 'string' && p.refresh_token ? { refresh_token: p.refresh_token } : {}) }, keyPair,
+      const trust = opts.logout ? undefined : credentialTrust(p);
+      return { credentials: { access_token: p.access_token, ...(typeof p.refresh_token === 'string' && p.refresh_token ? { refresh_token: p.refresh_token } : {}), ...(trust && { trust }) }, keyPair,
         ...(typeof p.client_id === 'string' && { clientId: p.client_id }) };
     };
     const first = readWhole() ?? refuse('it is not there');
@@ -468,9 +490,11 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
     let last: SavedCredentials = first.credentials;         // what this process last read or saved
     let memory: SavedCredentials | null = null;             // a renewed pair that could not be written: this process only
     let pendingPairing: SavedCredentials | null = null;
+    let pendingContinuity: SaveContinuity | undefined;
     type Renewal = { credentials: SavedCredentials; renewedFrom: string };
     let pendingRenewal: Renewal | null = null;
     let unsavedWhy: string | null = null;
+    let renewalReplaced = false;                            // the file no longer holds the token a pending renewal retired
     note(first.credentials.access_token, first.credentials.refresh_token);
     info(`[Decoy] Using the connection in ${E.credentialsFile} (${file}).`);
     /** The file as it is now, when it still holds this process's key; null when it is gone or holds another. */
@@ -482,6 +506,7 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
       }
       if (!now) return null;
       if (keyFingerprint(now.keyPair) !== fingerprint) return 'another';
+      if (!carriesRecipientTrust(last.trust, now.credentials.trust)) return 'another';
       if (now.clientId && stableClientId && now.clientId !== stableClientId) return 'another';
       const originalAccount = claims(first.credentials.access_token).userId, currentAccount = claims(now.credentials.access_token).userId;
       if ((originalAccount || currentAccount) && originalAccount !== currentAccount) return 'another';
@@ -523,14 +548,21 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
         (!original.tokenId || saved?.tokenId !== original.tokenId || saved?.userId !== original.userId))) {
         throw new CredentialSetupError(`Another connection was saved in ${E.credentialsFile} while Reconnect was waiting. It was not overwritten. Restart to use the saved connection. ${UNCHANGED}`);
       }
+      let wroteContinuity: string | null = null;
       try {
-        writeSecretFileIn(file, serializeWholeConnection(approved.access_token, approved.refresh_token, apiHost, first.keyPair, stableClientId), { privateDirectory: true });
-        last = approved; memory = null; pendingPairing = null; pendingRenewal = null; unsavedWhy = null;
+        const trust = pairingTrust(now.credentials.trust, approved.trust);
+        wroteContinuity = pendingContinuity?.() ?? null;
+        writeSecretFileIn(file, serializeWholeConnection(approved.access_token, approved.refresh_token, apiHost, first.keyPair, stableClientId, trust), { privateDirectory: true });
+        last = { ...approved, trust }; memory = null; pendingPairing = null; pendingContinuity = undefined; pendingRenewal = null; unsavedWhy = null;
         return true;
-      } catch { return keepApproved(approved); }
+      } catch {
+        if (wroteContinuity) { try { fs.rmSync(wroteContinuity, { force: true }); } catch { /* written again on the next retry */ } }
+        return keepApproved(approved);
+      }
     };
     /** Called under the selected file's lock, and only over the exact token this renewal retired. */
     const installRenewal = (renewal: Renewal): boolean => {
+      renewalReplaced = false;
       let now: Whole | 'another' | null;
       try { now = current(true); } catch {
         unsavedWhy = `${E.credentialsFile} could not be read; restore its private directory so this bridge can save the renewed connection`;
@@ -538,11 +570,13 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
       }
       if (!now || now === 'another' || now.credentials.access_token !== renewal.renewedFrom) {
         unsavedWhy = `${E.credentialsFile} no longer holds the token that was renewed; the replacement was not overwritten`;
+        renewalReplaced = true;
         return false;
       }
       try {
-        writeSecretFileIn(file, serializeWholeConnection(renewal.credentials.access_token, renewal.credentials.refresh_token, apiHost, first.keyPair, stableClientId), { privateDirectory: true });
-        last = renewal.credentials; memory = null; pendingRenewal = null; unsavedWhy = null;
+        const trust = now.credentials.trust;
+        writeSecretFileIn(file, serializeWholeConnection(renewal.credentials.access_token, renewal.credentials.refresh_token, apiHost, first.keyPair, stableClientId, trust), { privateDirectory: true });
+        last = { ...renewal.credentials, trust }; memory = null; pendingRenewal = null; unsavedWhy = null;
         log(`[Decoy] Saved the renewed token to ${E.credentialsFile} (${file}).`);
         return true;
       } catch {
@@ -570,15 +604,25 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
       clientId: () => stableClientId ?? null, clientIdIsNew: () => false,
       reconnecting: !!opts.reconnect,
       unsaved: () => unsavedWhy,
+      unsavedLost: () => {
+        if (!unsavedWhy) return false;
+        if (pendingPairing) return true;
+        if (!pendingRenewal) return false;
+        // As the save sees it: lost once the file no longer holds the token the renewal retired; while it cannot be read, as the last retry found it.
+        let now: Whole | 'another' | null;
+        try { now = current(true); } catch { return renewalReplaced; }
+        return !now || now === 'another' || now.credentials.access_token !== pendingRenewal.renewedFrom;
+      },
       retrySave,
-      commitPairing: async (accessToken, refreshToken) => {
+      commitPairing: async (accessToken, refreshToken, trust, saveContinuity) => {
         if (!opts.reconnect) return notPairing.commitPairing();
+        pendingContinuity = saveContinuity;
         const originalAccount = claims(first.credentials.access_token).userId;
         if (originalAccount && claims(accessToken).userId !== originalAccount) {
           throw Object.assign(new CredentialSetupError(`Reconnect was approved from a different Decoy account. The selected credentials file was not changed.`), { otherAccount: true });
         }
         note(accessToken, refreshToken);
-        const approved = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) };
+        const approved = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }), ...(trust && { trust }) };
         const stale = opts.lock?.staleMs ?? LOCK_STALE_MS;
         try {
           const got = await withFileLock(file, async () => installPairing(approved), { ...opts.lock, staleMs: stale, waitMs: stale + (opts.lock?.waitMs ?? 15_000) });
@@ -607,13 +651,14 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
       save: (accessToken, refreshToken, renewedFrom) => {
         note(accessToken, refreshToken);
         if (pendingPairing) {
-          pendingPairing = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) };
+          pendingPairing = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }), trust: pendingPairing.trust };
           memory = pendingPairing;
           try { installPairing(pendingPairing); } catch { /* keep the approved connection in memory, never overwrite a replacement */ }
           return;
         }
         const keep = () => { memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) }; };
-        const renewal: Renewal = { credentials: { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) },
+        // The renewed pair keeps the pin of the connection it renews while it is held in memory.
+        const renewal: Renewal = { credentials: { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }), ...(last.trust && { trust: last.trust }) },
           renewedFrom: pendingRenewal?.renewedFrom ?? renewedFrom ?? last.access_token };
         const keepForRetry = () => {
           memory = renewal.credentials; pendingRenewal = renewal;
@@ -633,8 +678,9 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
           return;
         }
         try {
-          writeSecretFileIn(file, serializeWholeConnection(accessToken, refreshToken, apiHost, first.keyPair, stableClientId), { privateDirectory: true });
-          last = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) };
+          const trust = now.credentials.trust;
+          writeSecretFileIn(file, serializeWholeConnection(accessToken, refreshToken, apiHost, first.keyPair, stableClientId, trust), { privateDirectory: true });
+          last = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }), trust };
           log(`[Decoy] Saved the renewed token to ${E.credentialsFile} (${file}).`);
         } catch { keepForRetry(); }
       },
@@ -708,29 +754,16 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
 
   const parseToken = (raw: string | null): { credentials: SavedCredentials; keyFingerprint: string | null } | null => {
     if (raw === null) return null;
-    const credentials = parseSavedCredentials(raw, apiHost);   // throws for another environment's credentials: stop rather than overwrite them
+    const credentials = parseSavedCredentials(raw, apiHost, opts.logout);   // throws for another environment's credentials: stop rather than overwrite them
     if (credentials) return { credentials, keyFingerprint: savedKeyFingerprint(raw) };
     // A file that is there but holds no token (cut short, empty, not a token at all) is not "nothing
     // saved": pairing over it, or making a key beside it, could throw a live connection away. The
     // recovery that keeps the connection comes first; --logout, which cannot, comes last.
     const t = tilde(tokenFile);
-    // What that start will send, from what is on disk now: Reconnect is only offered for an id stored for this key.
-    const idForKey = ((): boolean => {
-      try {
-        const key = readKey(keyFile), recorded = (readSecretFile(clientIdFile) ?? '').split('\n')[1]?.trim();
-        return !!key && !!recorded && recorded === keyFingerprint(key);
-      } catch { return false; }
-    })();
     throw new CredentialSetupError(`${t} is there but can't be read as a saved connection (it is damaged or incomplete). ` +
-      (idForKey
-        ? `To keep the connection: move only that file aside (rename it to ${t}.damaged) and start the bridge. It pairs again with the same key and id, so the ` +
-          'Decoy app offers Reconnect. '
-        : fs.existsSync(keyFile)
-          ? `Move only that file aside (rename it to ${t}.damaged) and start the bridge. It pairs again with the same key, but there is no stored id for that ` +
-            'key here, so the Decoy app will show it as a new connection: connections paired before 1.2.1 cannot be continued. Then remove the old one under ' +
-            'Connections in the Decoy app. '
-          : `Move only that file aside (rename it to ${t}.damaged) and start the bridge to pair. `) +
-      'Or restore the file from a backup. Last resort: `npx decoy-mcp-server --logout` cannot revoke a token it cannot read, and it deletes the key and the id as ' +
+      `To keep the earlier connection, restore its original credentials and continuity key from a backup. ` +
+      `Otherwise move only that file aside (rename it to ${t}.damaged) and start the bridge to pair as a new connection. ` +
+      'Last resort: `npx decoy-mcp-server --logout` cannot revoke a token it cannot read, and it deletes the key and the id as ' +
       `well: the connection then stays live in Decoy until you remove it under Connections in the Decoy app, and the next pairing is a new connection. ${UNCHANGED}`);
   };
   // ── What is saved ─────────────────────────────────────────────────────────────────────────────
@@ -787,22 +820,25 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
     log(`[Decoy] Pairing again with the key this installation already has. The saved connection is not touched until the new pairing is approved and saved: ` +
       `${savedAtOpen ? `${tokenFile} stays as it is, and in use, until then` : 'there is none saved now'}. If the pairing is denied, expires or is stopped before you approve, nothing changes.`);
     log('[Decoy] In the Decoy app, choose "Reconnect" to continue the earlier connection (its access and what it created carry over). Once you approve ' +
-      'Reconnect, Decoy retires the previously saved token, whatever happens on this computer. Or approve it as a new connection. Reconnect is offered ' +
-      'when the earlier connection was paired by this installation on 1.2.1 or later. Approve Reconnect only for a pairing you started yourself.');
+      'Reconnect, Decoy continues the earlier connection when the approval is collected. Or approve it as a new connection. Reconnect requires this bridge release and the earlier connection’s continuity key. Approve Reconnect only for a pairing you started yourself.');
   }
 
   // ── This process's connection: what it may take from the file, and the one place it writes it ──
   let ownKey: AgentKeyPair | null = savedKey;                                    // set by a first pairing's commit
   let memory: SavedCredentials | null = null;                                    // an approved pairing or renewal that could not be written: this process only
   let memoryRenewedFrom: string | null = null;                                  // the saved token an in-memory renewal retired
+  let memoryReplaced = false;                                                    // a retry found the token file holding another connection
+  let pendingContinuity: SaveContinuity | undefined;                            // the approved pairing's continuity key, written with its credentials
   let unsavedWhy: string | null = null;                                          // …and why
   let lastToken: string | null = savedAtOpen?.credentials.access_token ?? null;   // the token this process runs on
+  let lastTrust = savedAtOpen?.credentials.trust;
   const ownFingerprint = () => (ownKey ? keyFingerprint(ownKey) : null);
   /** Is this saved token this process's to use? It must be for this process's key (its own record
    *  says; without one, the key file on disk must still be this key) and for the same Decoy account. */
   const isOurs = (t: Saved): boolean => {
     const mine = ownFingerprint();
     if (!mine) return false;
+    if (!carriesRecipientTrust(lastTrust, t.credentials.trust)) return false;
     // The account: both tokens name the same one; or neither names one and they are the same
     // connection (token id). Anything else is not this bridge's.
     const own = claims(lastToken), theirs = claims(t.credentials.access_token);
@@ -818,15 +854,17 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
     // Running on a pairing or renewal that could not be saved: the file still holds the token it replaced.
     if (memory && (cur.credentials.access_token === savedAtOpen?.credentials.access_token || cur.credentials.access_token === memoryRenewedFrom)) return null;
     if (!isOurs(cur)) return { mismatch: true };
-    memory = null; memoryRenewedFrom = null; unsavedWhy = null;
+    memory = null; memoryRenewedFrom = null; memoryReplaced = false; unsavedWhy = null;
     lastToken = cur.credentials.access_token;
+    lastTrust = cur.credentials.trust;
     note(cur.credentials.access_token, cur.credentials.refresh_token);
     return { adopt: cur.credentials.access_token };
   };
   /** THE write of the token file. Callers hold the lock (a renewal, a commit) and have compared first. */
-  const putToken = (accessToken: string, refreshToken: string | undefined, key: AgentKeyPair, check?: (tmp: string) => void) => {
-    writeSecretFile(tokenFile, serializeCredentials(accessToken, refreshToken, apiHost, keyFingerprint(key)), check);
+  const putToken = (accessToken: string, refreshToken: string | undefined, key: AgentKeyPair, trust?: RecipientTrust, check?: (tmp: string) => void) => {
+    writeSecretFile(tokenFile, serializeCredentials(accessToken, refreshToken, apiHost, keyFingerprint(key), trust), check);
     lastToken = accessToken;
+    lastTrust = trust;
     note(accessToken, refreshToken);
   };
 
@@ -882,8 +920,8 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
    * Put an approved pair in place. The caller holds the lock. Every check is made again on each
    * call: saved = written; stop = this pairing must not be written here (why); cant = the write failed (why).
    */
-  const install = (key: AgentKeyPair, accessToken: string, refreshToken?: string): 'saved' | { stop: string } | { cant: string } => {
-    let wroteKey = false;
+  const install = (key: AgentKeyPair, accessToken: string, refreshToken?: string, approvedTrust?: RecipientTrust): 'saved' | { stop: string } | { cant: string } => {
+    let wroteKey = false, wroteContinuity: string | null = null;
     try {
       const another = (): Saved | null | 'another' => {
         try { return readSaved(); } catch (e) {
@@ -905,8 +943,10 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
         // An id left by an earlier key goes when a new key comes: replaced by this pairing's, or removed.
         if (idToSave) writeSecretFile(clientIdFile, idLine(idToSave, key)); else rm(clientIdFile);
       }
-      const wanted = serializeCredentials(accessToken, refreshToken, apiHost, keyFingerprint(key));
-      putToken(accessToken, refreshToken, key, (tmp) => {
+      wroteContinuity = pendingContinuity?.() ?? null;
+      const trust = pairingTrust(cur?.credentials.trust, approvedTrust);
+      const wanted = serializeCredentials(accessToken, refreshToken, apiHost, keyFingerprint(key), trust);
+      putToken(accessToken, refreshToken, key, trust, (tmp) => {
         opts.hooks?.afterTempWrite?.(tmp);
         if (fs.readFileSync(tmp, 'utf8') !== wanted) throw new Error('read back differently');
         opts.hooks?.beforeTokenRename?.();
@@ -916,8 +956,10 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
         try { if (!wroteKey) writeSecretFile(clientIdFile, idLine(idToSave, key)); idToSave = null; }
         catch { log(`[Decoy] Could not store the client id in ${clientIdFile}; a later pairing can't be offered as Reconnect.`); }
       }
+      pendingContinuity = undefined;
       return 'saved';
     } catch (e) {
+      if (wroteContinuity) { try { rm(wroteContinuity); } catch { /* written again on the next retry */ } }
       if (wroteKey) { try { rm(keyFile); rm(clientIdFile); } catch { /* a key with no token: the next pairing uses it */ } }
       return { cant: e instanceof LockError ? e.message.replace(/\.$/, '') : `its token could not be written to ${tilde(dir)} and read back` };
     }
@@ -927,11 +969,11 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
     : `the lock file could not be created (${tilde(tokenFile)}.lock): check that ${tilde(dir)} can be written to by this user`);
   /** The connection held in memory is now on disk. */
   const nowSaved = () => {
-    memory = null; memoryRenewedFrom = null; unsavedWhy = null;
+    memory = null; memoryRenewedFrom = null; memoryReplaced = false; unsavedWhy = null;
     log(`[Decoy] The connection this bridge was holding in memory is now saved (${tokenFile}).`);
   };
 
-  const commitPairing = async (accessToken: string, refreshToken?: string): Promise<{ saved: boolean }> => {
+  const commitPairing = async (accessToken: string, refreshToken?: string, trust?: RecipientTrust, saveContinuity?: SaveContinuity): Promise<{ saved: boolean }> => {
     const key = keyPairForPairing();   // the key the pairing was made with (the write check is made once, before approval)
     // The approval must be from the account the saved connection belongs to: this bridge's key,
     // its files and what it has cached are that account's.
@@ -945,28 +987,29 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
     // previously saved token is already retired on Decoy's side. So this is the worst moment to
     // give up on a lock that is merely recent (a bridge that died mid-renewal): wait until it
     // would count as stale, and a little more. The wait does not block the process.
+    pendingContinuity = saveContinuity;
     const approvedBut = `Decoy approved the ${subject} but this computer could not save it`;
     const stale = opts.lock?.staleMs ?? LOCK_STALE_MS;
     let got: Awaited<ReturnType<typeof withFileLock<ReturnType<typeof install>>>>;
-    try { got = await withFileLock(tokenFile, async () => install(key, accessToken, refreshToken), { ...opts.lock, staleMs: stale, waitMs: stale + (opts.lock?.waitMs ?? 15_000) }); }
+    try { got = await withFileLock(tokenFile, async () => install(key, accessToken, refreshToken, trust), { ...opts.lock, staleMs: stale, waitMs: stale + (opts.lock?.waitMs ?? 15_000) }); }
     catch (e) { got = { held: true, value: { cant: e instanceof LockError ? e.message.replace(/\.$/, '') : `its token could not be written to ${tilde(dir)} and read back` } }; }
     const result = got.held ? got.value : { cant: notHeld(got.why) };
     if (typeof result === 'object' && 'stop' in result) {
       throw new CredentialSetupError(`${approvedBut}: ${result.stop}. ` + (savedKey
-        ? 'Start the bridge to use the one that is saved. In the Decoy app, under Connections, keep the connection you want; if that is not the one saved here, run --reconnect again.'
+        ? 'Start the bridge to use the one that is saved. The connection this pairing made is listed under Connections in the Decoy app: remove it there.'
         : 'Start the bridge to pair again. The connection this pairing made is listed under Connections in the Decoy app: remove it there.'));
     }
     ownKey = key;
     lastToken = accessToken; note(accessToken, refreshToken);
     if (result !== 'saved') {
-      memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) };
+      memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }), ...(trust && { trust }) };
       unsavedWhy = homeless(result.cant);
       log(`[Decoy] WARNING: ${approvedBut}: ${result.cant}. Nothing on disk was changed. This bridge keeps running on the new token, in memory, until it stops, ` +
         'and tries again to save it from time to time. ' +
         (reconnecting
           ? 'If you chose Reconnect, the previously saved token no longer works, so the bridge will be refused if it is started again before this is saved. Fix the ' +
-            'cause and it is saved without anything more from you. If the bridge stops first: run `npx decoy-mcp-server --reconnect` again and choose Reconnect on ' +
-            'your phone. Do not remove the connection in the app.'
+            'cause and it is saved without anything more from you. If the bridge stops first, the earlier connection cannot be continued and the next pairing is ' +
+            'a new connection. The earlier connection is then left under Connections in the Decoy app: remove it there once the new one works.'
           : 'Fix the cause and it is saved without anything more from you. If the bridge stops first it will pair again when it is started, and the connection this ' +
             'pairing made is then left under Connections in the Decoy app: remove it there once the new one works.'));
       return { saved: false };
@@ -981,6 +1024,7 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
   /** What a retry found: saved, or the reason it still is not (kept for unsaved()). */
   const settle = (result: ReturnType<typeof install>): boolean => {
     if (result === 'saved') { nowSaved(); return true; }
+    memoryReplaced = 'stop' in result;
     unsavedWhy = homeless('stop' in result ? result.stop : result.cant);
     return false;
   };
@@ -988,7 +1032,7 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
     if (!memory || !ownKey) return true;
     const held = memory, key = ownKey;
     try {
-      const got = await withFileLock(tokenFile, async () => (memory === held ? install(key, held.access_token, held.refresh_token) : 'saved' as const), { ...opts.lock, waitMs: 0 });
+      const got = await withFileLock(tokenFile, async () => (memory === held ? install(key, held.access_token, held.refresh_token, held.trust) : 'saved' as const), { ...opts.lock, waitMs: 0 });
       if (!got.held) { unsavedWhy = homeless(notHeld(got.why)); return false; }
       return memory === held ? settle(got.value) : !memory;
     } catch (e) { unsavedWhy = homeless(e instanceof LockError ? e.message.replace(/\.$/, '') : `its token could not be written to ${tilde(dir)}`); return false; }
@@ -998,15 +1042,15 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
   /** A renewal's result, saved only over the token it was renewed from (called inside withRenewLock). */
   const saveToFile = (accessToken: string, refreshToken?: string, renewedFrom?: string) => {
     if (memory && ownKey) {   // the file holds the token this process's pairing replaced: the renewed pair is the one to write, with every check again
-      memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) };
+      memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }), trust: memory.trust };
       lastToken = accessToken; note(accessToken, refreshToken);
-      settle(install(ownKey, accessToken, refreshToken));
+      settle(install(ownKey, accessToken, refreshToken, memory.trust));
       return;
     }
     const keepForPrivateStorage = (error: unknown): boolean => {
       if (!ownKey || !(error instanceof SecretDirError || (error instanceof CredentialSetupError && error.cause instanceof SecretDirError))) return false;
-      memoryRenewedFrom = renewedFrom ?? lastToken;
-      memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }) };
+      memoryRenewedFrom = renewedFrom ?? lastToken; memoryReplaced = false;
+      memory = { access_token: accessToken, ...(refreshToken && { refresh_token: refreshToken }), ...(lastTrust && { trust: lastTrust }) };
       lastToken = accessToken; note(accessToken, refreshToken);
       unsavedWhy = 'the credential directory is not private; restore its owner-only permissions so this bridge can save the renewed connection';
       log('[Decoy] Credentials renewed but the credential directory is not private. The renewed connection is kept in memory and saving will be retried after its owner-only permissions are restored.');
@@ -1023,14 +1067,27 @@ export function openConnection(opts: OpenConnectionOptions): Connection {
         log(`[Decoy] ${tokenFile} no longer holds the token that was renewed (it was replaced or removed meanwhile); the renewed token was not saved.`);
         return;
       }
-      putToken(accessToken, refreshToken, ownKey);
+      putToken(accessToken, refreshToken, ownKey, cur.credentials.trust);
     } catch (error) { if (!keepForPrivateStorage(error)) log(`[Decoy] Warning: could not save the token to ${tokenFile}.`); }
   };
 
   const files = {
     paths, clientId, clientIdIsNew, adoptable, known, retrySave,
     unsaved: () => (memory ? unsavedWhy : null),
-    credentials: () => memory ?? readSaved()?.credentials ?? null,
+    unsavedLost: () => {
+      if (!memory || !unsavedWhy) return false;
+      if (memoryRenewedFrom === null) return true;
+      // As install sees it: lost once the token file holds another connection; while it cannot be read, as the last retry found it.
+      let cur: Saved | null;
+      try { cur = readSaved(); } catch (e) { return e instanceof CredentialSetupError && e.cause instanceof SecretDirError ? memoryReplaced : true; }
+      return !cur || !savedAtOpen || (cur.credentials.access_token !== savedAtOpen.credentials.access_token && !sameConnection(cur, savedAtOpen));
+    },
+    credentials: () => {
+      if (memory) return memory;
+      const saved = readSaved()?.credentials ?? null;
+      if (saved?.access_token === lastToken && carriesRecipientTrust(lastTrust, saved?.trust)) lastTrust = saved?.trust;
+      return saved;
+    },
     canRenew: () => !!(memory ?? readSaved()?.credentials)?.refresh_token,
     save: saveToFile,
     // With the pairing only in memory and no way to make a lock file, nothing on disk can be raced: the renewal runs without it.

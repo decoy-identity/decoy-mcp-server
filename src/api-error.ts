@@ -34,6 +34,7 @@
  */
 import { FixedRefusal } from './scrub.js';
 import { MEMORY_CATEGORIES } from './memory-categories.js';
+import { SHARED_MEMORY_NARROWING, SIGNED_KEYS_NEWER_CLIENT } from './credentials.js';
 import { entityOf, namedAskProblem, SELECTION_KEYS, type NamedAsk } from './permission-names.js';
 
 /**
@@ -140,7 +141,7 @@ function retryAfterSeconds(header: string | null | undefined, body: unknown, now
   const h = typeof header === 'string' ? header.trim() : '';
   if (/^\d+(\.\d+)?$/.test(h)) return usable(Number(h));
   if (h && /[a-z]{3}/i.test(h) && !Number.isNaN(Date.parse(h))) return usable((Date.parse(h) - now) / 1000);
-  const b = (body && typeof body === 'object' ? (body as { retry_after_seconds?: unknown }).retry_after_seconds : undefined);
+  const b = (body && typeof body === 'object' ? ((body as { retry_after_seconds?: unknown }).retry_after_seconds ?? (body as { retry_after?: unknown }).retry_after) : undefined);
   return typeof b === 'number' ? usable(b) : undefined;
 }
 function rateLimited(data: unknown, retryAfter: string | null | undefined, now: number): ApiFailure {
@@ -150,7 +151,7 @@ function rateLimited(data: unknown, retryAfter: string | null | undefined, now: 
     (seconds !== undefined ? `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.` : 'Decoy gave no retry time: wait before trying again.');
   return Object.assign(new Error(message), {
     status: 429,
-    code: RATE_LIMITED,
+    code: data && typeof data === 'object' && (data as { code?: unknown }).code === 'MEMORY_REFRESH_RATE_LIMITED' ? 'MEMORY_REFRESH_RATE_LIMITED' : RATE_LIMITED,
     ...(seconds !== undefined ? { retry_after_seconds: seconds } : {}),
   });
 }
@@ -162,15 +163,19 @@ function rateLimited(data: unknown, retryAfter: string | null | undefined, now: 
  * becomes UNRECOGNIZED_CODE.
  */
 export const KNOWN_CODES: ReadonlySet<string> = new Set([
+  'ACCOUNT_UNAVAILABLE', 'ACCOUNT_ID_REQUIRED', 'GRANT_ADMISSION_INCONSISTENT', 'FIELD_KEY_PENDING', 'FIELD_KEY_FAILED', 'FIELD_KEY_AUTHOR_ONLY',
   'ACCOUNT_BLOB_REQUIRED', 'ACCOUNT_DELETED', 'ACCOUNT_NOT_FOUND', 'ACCOUNT_NOT_LINKED', 'ACCOUNT_PAUSED',
   'ALIAS_BURNED', 'ALIAS_HIDDEN', 'ALREADY_RESOLVED', 'AMBIGUOUS_DOMAIN', 'BAD_REQUEST', 'DATATYPE_NOT_THIS_RECORD',
   'DECOY_ADDRESS_NOT_ALLOWED', 'DECOY_EMAIL_TOMBSTONED', 'EDIT_ALREADY_RESOLVED', 'EDIT_NOT_FOUND',
   'EMAIL_EXISTS', 'EMAIL_IN_USE', 'ENCRYPTED_DATA_REQUIRED', 'FIELD_DELETED', 'FIELD_ID_CONFLICT',
   'FIELD_LIMIT', 'FIELD_NOT_FOUND', 'FORWARDING_EMAIL_CHANGE_REQUIRES_ENABLED', 'FORWARDING_EMAIL_REQUIRED',
   'FROM_ALIAS_UNRESOLVED', 'GRANT_ALREADY_REQUESTED', 'GRANT_EXPIRED', 'HOLDERS_MISSING', 'INSUFFICIENT_GRANT',
+  'SIGNED_KEYS_NEWER_CLIENT',
   'ACCOUNT_EMAIL_GOES_WITH_ACCOUNT', 'ALERTS_OWNER_ONLY', 'NAMED_PERMISSIONS_UNAVAILABLE', 'PASSKEYS_OWNER_ONLY',
   'INVALID_ADDRESS', 'INVALID_METADATA_SEALS', 'INVALID_NAMESPACE', 'INVALID_SEALED_DETAILS',
   'INVALID_SEALED_PATCH', 'INVALID_TOKEN', 'KEEP_MULTIPLE_NETWORKS', 'KEEP_NOT_CARRIED',
+  'MEMORY_REFRESH_GUIDANCE_INVALID', 'MEMORY_REFRESH_NOT_OWN', 'MEMORY_REFRESH_DISABLED',
+  'MEMORY_REFRESH_KEY_ROTATION', 'MEMORY_REFRESH_TARGET_CHANGED', 'MEMORY_REFRESH_VERSIONS_UNAVAILABLE', 'MEMORY_REFRESH_RATE_LIMITED',
   'KEEP_REPLACE_NEEDS_OLD_KEY', 'KEEP_REPLACE_WITHOUT_OLD_KEY', 'KID_CONFLICT', 'LINKED_ADDRESS_NOT_YOURS',
   'MAILBOX_KEY_REQUIRED', 'MEMORY_MOVING', 'METADATA_SEALS_TOO_LARGE', 'METADATA_SEAL_NOT_FOR_CALLER', 'METADATA_SEAL_NO_KEY',
   'METADATA_SEAL_REQUIRED', 'METADATA_SEAL_TOO_LARGE', 'NAMESPACE_LIMIT_REACHED', 'NAMESPACE_NOT_OWNED',
@@ -184,6 +189,9 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'TOKEN_EXPIRED', 'TOKEN_INVALID', 'TOKEN_MISSING', 'TOKEN_REPLACED', 'TOKEN_REVOKED', 'TOKEN_SUPERSEDED',
   'TOO_MANY_PENDING_EDITS', 'UNAUTHORIZED', 'UNHIDE_THEN_ENABLE', 'UNSUPPORTED_EMAIL_DOMAIN', 'UPDATE_REQUIRED',
   'VAULT_KEY_DRIFT', 'VAULT_KEY_REQUIRED',
+  // Bounded refresh receipt refusals: preserve replay recovery, never server-supplied prose.
+  'INVALID_RECEIPT', 'OTHER_CONNECTION', 'ACCOUNT_SWITCH', 'OLD_REVISION', 'REPLAYED_RUN',
+  'STALE_RUN', 'RUN_NOT_STARTED', 'NOT_ACKNOWLEDGED', 'CONNECTION_ENDED',
 ]);
 /** What a code the bridge does not know is reported as. */
 export const UNRECOGNIZED_CODE = 'UNRECOGNIZED_CODE';
@@ -440,7 +448,8 @@ const CODE_SENTENCES: Record<string, string> = {
   SHAPE: 'Decoy did not accept the request as it was sent.',
   REV_CONFLICT: 'The record changed since it was read. Read it again, re-apply the change, and retry.',
   KID_CONFLICT: 'The record was sealed again with another key since it was read. Read it again and retry.',
-  HOLDERS_MISSING: 'A new key must reach every connection that reads this memory now; some were not included. Nothing was changed.',
+  HOLDERS_MISSING: SHARED_MEMORY_NARROWING,
+  SIGNED_KEYS_NEWER_CLIENT,
   MEMORY_MOVING: 'This memory is being moved to its own key on the owner\'s phone. Nothing was changed; retry shortly.',
   STALE_RECORD: 'The record changed since it was read. Read it again and retry.',
   GRANT_EXPIRED: 'The access this needs has ended. Ask for it again with request_access: the owner is asked.',
@@ -554,13 +563,14 @@ export function apiFailure(status: number, data: unknown, retryAfter?: string | 
     error?: unknown; code?: unknown; current_rev?: unknown; kid?: unknown;
     message?: unknown; remediation?: unknown; required_scope?: unknown; can_request?: unknown; hint?: unknown;
     granted_datatypes?: unknown; request_id?: unknown; request_action?: unknown;
-    missing?: unknown; retry_after_seconds?: unknown; permission_request?: unknown;
+    account_id?: unknown; missing?: unknown; retry_after_seconds?: unknown; permission_request?: unknown;
   };
   const nested = body.error && typeof body.error === 'object' ? body.error as { code?: unknown; message?: unknown } : null;
   const rawTop = typeof body.code === 'string' && body.code ? body.code : undefined;
   const rawNested = nested?.code === undefined || nested.code === null ? undefined : String(nested.code);
   const code = knownCode(rawTop ?? (rawNested !== undefined && /^\d+$/.test(rawNested) ? undefined : rawNested));
-  const cannotRequest = body.can_request === false;
+  const admissionCode = !!code && ['ACCOUNT_UNAVAILABLE', 'ACCOUNT_ID_REQUIRED', 'GRANT_ADMISSION_INCONSISTENT', 'FIELD_KEY_PENDING', 'FIELD_KEY_FAILED', 'FIELD_KEY_AUTHOR_ONLY'].includes(code);
+  const cannotRequest = body.can_request === false || admissionCode;
   const scope = typeof body.required_scope === 'string' && KNOWN_SCOPES.has(body.required_scope) ? body.required_scope : undefined;
   const said = `Decoy answered HTTP ${status}${code ? ` ${code}` : ''}.`;
   const text = [nested?.message, body.error, body.message].filter((x): x is string => typeof x === 'string').join('\n');
@@ -588,6 +598,16 @@ export function apiFailure(status: number, data: unknown, retryAfter?: string | 
     const acct = typeof (body as { account_id?: unknown }).account_id === 'string' && UUID_RE.test((body as { account_id: string }).account_id) ? (body as { account_id: string }).account_id : null;
     message = `${said} This is an account's Decoy email: it goes only with its account, and an agent does not burn, replace or rotate it on its own. ` +
       `Leave it as it is, or delete the whole account with its email (DELETE /accounts/${acct ?? '<account id>'}, the credential_delete tool; it needs account.delete).`;
+  } else if (admissionCode) {
+    const explanations: Record<string, string> = {
+      ACCOUNT_ID_REQUIRED: `Use account_id ${typeof body.account_id === 'string' && UUID_RE.test(body.account_id) ? body.account_id : 'returned by account_get'} for the field call and seal its payload to that same id. Nothing was written; do not ask for access.`,
+      ACCOUNT_UNAVAILABLE: 'This account is unavailable to this connection. Asking for access will not make it available.',
+      GRANT_ADMISSION_INCONSISTENT: 'The live grant covers this request but admission disagreed. Refresh my_permissions and retry; do not ask the owner again.',
+      FIELD_KEY_PENDING: 'Access is held, but the field key has not arrived. Read the fields again after the waiting interval; do not ask for access again.',
+      FIELD_KEY_FAILED: 'Access is held, but the field key has not arrived and Decoy stopped asking the phone for it. Carry on without it; do not ask for access again.',
+      FIELD_KEY_AUTHOR_ONLY: 'Only the connection that wrote this field may rotate its key. An access request cannot change that.',
+    };
+    message = `${said} ${explanations[code!]}`;
   } else if (body.error === 'access_denied' || code === 'INSUFFICIENT_GRANT') {
     message = `Access denied: no grant on this connection covers this${code ? ` (${code})` : ''}.${cannotRequest ? " This access cannot be requested by an agent; the owner can change this connection's access in the Decoy app. Pairing again makes a new connection and does not help." : ''}`;
   } else if (code === 'SCOPE_MISSING') {
@@ -631,26 +651,11 @@ export function apiFailure(status: number, data: unknown, retryAfter?: string | 
     ...(permissionRequest ? { permission_request: permissionRequest } : {}),
     ...(granted.length ? { granted_datatypes: granted } : {}),
     ...(status === 404 && !apiOwn ? { routeMissing: true as const } : {}),
-    // A memory's new key must reach these connections (409 HOLDERS_MISSING): ids, public keys and
-    // reasons, checked here, so the bridge can wrap the key to them and send it again.
-    ...(code === 'HOLDERS_MISSING' && Array.isArray(body.missing) ? { missing: knownHolders(body.missing) } : {}),
     ...(code === 'MEMORY_MOVING' && typeof body.retry_after_seconds === 'number' && body.retry_after_seconds > 0 && body.retry_after_seconds <= 3600
       ? { retry_after_seconds: Math.round(body.retry_after_seconds) } : {}),
   });
   Object.defineProperty(failure, SERVER_TEXT, { value: text, enumerable: false });
   return failure;
-}
-
-/** Holders a refused new key must reach: only well-formed entries (an id, a base64 key, reason words). */
-function knownHolders(v: unknown[]): { token_id: string; public_key: string; via: string[] }[] {
-  const out: { token_id: string; public_key: string; via: string[] }[] = [];
-  for (const h of v.slice(0, 200) as { token_id?: unknown; public_key?: unknown; via?: unknown }[]) {
-    if (!h || typeof h.token_id !== 'string' || !UUID_RE.test(h.token_id)) continue;
-    if (typeof h.public_key !== 'string' || !/^[A-Za-z0-9+/=]{100,2000}$/.test(h.public_key) || !Array.isArray(h.via)) continue;
-    const via = h.via.filter((x): x is string => typeof x === 'string' && /^(all|(category|topic|account):[A-Za-z0-9_:.-]{1,80}|and:[A-Za-z0-9_:.+-]{1,400})$/.test(x));
-    if (via.length) out.push({ token_id: h.token_id, public_key: h.public_key, via });
-  }
-  return out;
 }
 
 /** The error for a request to Decoy that got no answer (the connection failed, or timed out). The

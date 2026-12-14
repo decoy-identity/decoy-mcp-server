@@ -1,8 +1,8 @@
 // Agent-written secret fields on an account (/api/agent/accounts/:id/fields).
 //
 // Each field is its own encrypted row next to the account — an API key, a token, a recovery code —
-// sealed here with its own random key and wrapped to the owner, this connection and the other
-// connections that can reveal the account. The server stores ciphertext and wraps only.
+// sealed here with its own random key and wrapped to the owner and this connection.
+// The server stores ciphertext and wraps only.
 //
 //   set     upsert by label (or field_id) among the fields this connection can open; a stale
 //           revision is re-read and retried; an uncertain create is retried with the SAME id, so it
@@ -17,6 +17,7 @@
 
 import { waitingFromList, shownWaiting, retrySeconds, waitingLine, WaitingError, type Waiting } from './waiting.js';
 import { randomUUID } from 'node:crypto';
+import type { RecipientKeyTrust } from './recipient-trust.js';
 import { recordUnreadable, RecordUnreadable, RECORD_UNREADABLE } from './api-error.js';
 import {
   fieldKid, newFieldKey, sealAccountField, openAccountField, editAccountField,
@@ -25,6 +26,7 @@ import {
 import { wrapKeyForRecipient, sealEnvelopeForOwner, type ApiCall } from './context-graph.js';
 
 export interface AccountFieldsDeps {
+  trust: Pick<RecipientKeyTrust, 'ownerKey'>;
   call: ApiCall;
   /** Unwrap a headerless RSA-OAEP envelope with this agent's private key → raw bytes. */
   unwrap: (wrappedBase64: string) => Buffer;
@@ -173,15 +175,14 @@ export class AccountFields {
       if (!target) {
         pending ??= { id: (input.field_id ?? randomUUID()).toLowerCase(), key: newFieldKey() };
         const { id, key } = pending;
-        const g = await this.deps.call<{ owner_public_key: string | null; grantees?: { token_id: string; public_key: string }[] }>(`/accounts/${accountId}/field-grantees`);
-        if (!g.owner_public_key) throw new Error('The owner has no public key yet, so a field cannot be sealed for them. Ask them to open the Decoy app once.');
+        const owner = await this.deps.trust.ownerKey(`/accounts/${accountId}/field-grantees`);
         const payload: AccountFieldPayload = { id, account_id: accountId, fieldType, label, value: input.value };
         const body = {
           id, kid: fieldKid(key),
           ciphertext: sealAccountField(payload, key).toString('base64'),
-          owner_wrap: sealEnvelopeForOwner(key.toString('base64'), g.owner_public_key),
+          owner_wrap: sealEnvelopeForOwner(key.toString('base64'), owner),
           self_wrap: wrapKeyForRecipient(key, this.deps.ownPublicKey),
-          grantee_wraps: (g.grantees ?? []).map((t) => ({ token_id: t.token_id, wrapped_key: wrapKeyForRecipient(key, t.public_key) })),
+          grantee_wraps: [],
         };
         let r: { status: string; id: string; kid: string; rev: number };
         try {

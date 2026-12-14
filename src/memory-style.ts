@@ -1,7 +1,6 @@
 /**
  * Style notes for one saved memory: where its title and text differ from the memory shape
- * (https://www.decoys.me/agent-memories.md, "Writing"). Advice only: a save is never held or
- * refused for its style. Pages are left alone; they have their own rules.
+ * (https://www.decoys.me/agent-memories.md, "Writing"). Hard rules hold new saves; the other notes are advice. Pages are left alone; they have their own rules.
  *
  * The notes run here, in the bridge, because the server only ever sees sealed text. The hosted
  * connector runs this same code. Notes never quote the memory, so nothing in it is repeated back.
@@ -10,12 +9,14 @@
 import { listSections } from './memory-sections.js';
 
 export const STYLE = {
-  noTitle: 'No title. Give it one with update_memory: three to nine plain words saying what is true and what makes it worth opening.',
+  noTitle: 'No title. Give it a title: three to nine plain words saying what is true and what makes it worth opening.',
   titleLabel: 'The title is a label or a date. Say what is true instead, such as "Comets tickets: two options, none bought", not "Status as of March 3".',
   titleShort: 'A one-word title says too little. Say what is true about it in three to nine plain words.',
   titleLong: 'The title is long. Keep it to three to nine plain words; the details go in the text.',
   opening: 'The text opens with a date, a label or who decided it. Start with the fact itself; who decided it and when go on the **Source:** line.',
   codes: 'The text has ticket or task numbers, worker names or commit hashes. Leave them out, and link a pull request or ticket once, by a readable name.',
+  labels: 'Some part labels are not bold. Write bold labels, each starting its own paragraph after a blank line.',
+  workingNotes: 'The text has working notes such as branches, file paths or endpoints. Say what is true in plain words and link the pull request or page once.',
   noSource: 'There is no **Source:** line. End with one: who said or decided it, when it happened, and where.',
   headings: 'The text uses headings or callouts. A memory uses bold labels (**Why:**, **Details:**, **Status:**, **Source:**); headings and callouts are for pages.',
   escapes: 'The text has \\n typed out as characters instead of line breaks. Send real line breaks, with a blank line between parts.',
@@ -44,6 +45,7 @@ const ISO_DATE = /\b\d{4}-\d{2}-\d{2}\b/;
 /** "On November 20, 2026", "27 November 2026", "2026-11-27" at the very start. */
 const DATE_FIRST = new RegExp(`^(?:on\\s+)?(?:${MONTH}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|\\d{1,2}\\s+${MONTH}\\.?,?\\s+\\d{4}|\\d{4}-\\d{2}-\\d{2})`, 'i');
 /** A bold preamble: "**Ruling, 2026-11-13** (…)" or "**Status, 2026-11-13:**". */
+const BOLD_STATUS = /^\*\*(?:status|correction|update|decision|note|preference|finding|ruling)s?\b[^*\n]{0,120}:/i;
 const BOLD_PREAMBLE = /^\*\*[^*\n]{1,120}(?::\*\*|\*\*\s*[:(])/;
 /** A label and colon: "Status as of …:", "Correction:", "Update:". */
 const LABEL_FIRST = /^(?:status|correction|update|decision|note|preference|finding|ruling)s?\b[^:\n]{0,60}:/i;
@@ -61,9 +63,13 @@ const TITLE_LABEL = /^(?:status|correction|update|preference|decision|note|rulin
  * a number). A bare code such as an order number is a fact worth keeping, so it is not matched.
  */
 const TICKET = /\b[A-Z]{2,5}-T-\d+[a-z]?\b|\([A-Z]{2,5}-\d{1,4}\)/;
-const COMMIT = /\b[0-9a-f]{40}\b/;
-const SHORT_HASH = /`(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,12}`/;
+const COMMIT = /\b(?=[0-9a-f]{0,39}\d)(?=[0-9a-f]{0,39}[a-f])[0-9a-f]{40}\b/;
+const SHORT_HASH = /(?<![\p{L}\p{N}_#-])(?=[0-9a-f]{0,11}\d)(?=[0-9a-f]{0,11}[a-f])[0-9a-f]{7,12}(?![\p{L}\p{N}_-])/u;
 const WORKER = /\bcodex-(?:[a-z]+-)?\d+\b/i;
+
+const withoutLinks = (text: string) => text.replace(/https?:\/\/[^\s<>`]+|memory:[^\s<>`)]+|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, '');
+const WORKING_NOTES = /(?:^|[\s`(])(?:(?:claude|feat|fix|codex|release|docs)\/[^\s`]+|~\/[^\s`]+|\/Users\/[^\s`]+|\/api\/[^\s`]+|(?:GET|POST|PUT|PATCH|DELETE) +\/[^\s`]*|(?:[\w.-]+\/)+[\w.-]+\.[a-zA-Z][\w.-]*|side-session-notes(?![\p{L}\p{N}_])|decoy-handoffs(?![\p{L}\p{N}_]))/mu;
+const UNBOLD_LABEL = /^(?:[ \t]*)(?:Why|Details|Status|Source|Kind|State|Owner|Scope|Where it is|Blocked on|Continue here|Maintainer):/m;
 
 const HEADING = /^#{1,6}\s/m;
 const CALLOUT = /^>\s*\[!(?:note|tip|important|warning|caution)\]/im;
@@ -168,14 +174,18 @@ export function memoryStyleNotes(input: { title?: string | null; text?: string |
   else if (words(title) === 1) notes.push(STYLE.titleShort);
   else if (words(title) > 12) notes.push(STYLE.titleLong);
 
-  if (!text) return notes;
+  if (!text) { notes.push(STYLE.noSource); return notes; }
   const first = firstLine(text);
-  if (DATE_FIRST.test(first) || AS_OF_FIRST.test(first) || BOLD_PREAMBLE.test(first) || LABEL_FIRST.test(first) || DATED_LABEL.test(first) || DECIDED_FIRST.test(first)) {
+  const partFirst = /^(?:Why|Details|Status|Source|Kind|State|Owner|Scope|Where it is|Blocked on|Continue here|Maintainer):/.test(first);
+  if (partFirst || DATE_FIRST.test(first) || AS_OF_FIRST.test(first) || BOLD_STATUS.test(first) || BOLD_PREAMBLE.test(first) || LABEL_FIRST.test(first) || DATED_LABEL.test(first) || DECIDED_FIRST.test(first)) {
     notes.push(STYLE.opening);
   }
   const kind = memoryKind(text);
   const doc = kind === 'document';
-  if (TICKET.test(text) || COMMIT.test(text) || SHORT_HASH.test(text) || WORKER.test(text)) notes.push(STYLE.codes);
+  const plain = withoutLinks(text);
+  if (TICKET.test(plain) || COMMIT.test(plain) || SHORT_HASH.test(plain) || WORKER.test(plain)) notes.push(STYLE.codes);
+  if (UNBOLD_LABEL.test(text)) notes.push(STYLE.labels);
+  if (WORKING_NOTES.test(plain)) notes.push(STYLE.workingNotes);
   // A document may use headings and callouts for its sections.
   if (!doc && (HEADING.test(text) || CALLOUT.test(text))) notes.push(STYLE.headings);
   if (ESCAPED_BREAK.test(text)) notes.push(STYLE.escapes);
@@ -200,4 +210,25 @@ export function memoryStyleNotes(input: { title?: string | null; text?: string |
   // A document is read whole and may run long.
   if (!doc && text.length > STYLE_LONG_CHARS) notes.push(STYLE.long);
   return notes;
+}
+
+/** Only these rules hold a new save or a refresh. Pages are exempt. */
+export const HARD_MEMORY_RULES: ReadonlySet<string> = new Set([STYLE.noTitle, STYLE.opening, STYLE.noSource]);
+export function hardMemoryNotes(input: Parameters<typeof memoryStyleNotes>[0]): string[] {
+  return memoryStyleNotes(input).filter(note => HARD_MEMORY_RULES.has(note));
+}
+/** A refresh keeps every fact, including technical references. */
+export function refreshStyleNotes(input: Parameters<typeof memoryStyleNotes>[0]): string[] {
+  return memoryStyleNotes(input).map(note => note === STYLE.codes
+    ? 'Keep every number, code span, link and quoted phrase. Move codes and hashes out of the title and opening fact into **Details:** or the **Source:** line.'
+    : note === STYLE.workingNotes
+    ? 'Keep every branch, file path, endpoint, number, code span, link and quoted phrase. Move working notes out of the title and opening fact into **Details:** or the **Source:** line; state the fact in plain words.'
+    : note);
+}
+
+/** A line from a memory-file adapter or import keeps its words and carries its provenance. */
+export function lineMemory(text: string, source: string): { title: string; text: string } {
+  const first = text.replace(/[*_`#]/g, '').split('\n').find(line => line.trim())?.trim() ?? '';
+  const title = first.split(/\s+/).slice(0, 9).join(' ').slice(0, 120);
+  return { title, text: /\*\*Source:\*\*/.test(text) ? text : `${text}\n\n**Source:** ${source}` };
 }

@@ -254,22 +254,26 @@ export class LockError extends Error {}
  * released only if it still holds that id (a lock taken over as stale is the new holder's). A
  * lock older than `staleMs` is claimed by renaming it away, which only one waiter can do. The
  * deadline is checked on every pass, so no state of the path can make this wait forever; a lock
- * path that is not a regular file is an error. { held: false } means the lock was not free in
+ * path that is not a regular file is an error. reclaimStale: false conservatively keeps any
+ * existing lock busy until its owner releases it or explicit cleanup removes it (update runs).
+ * { held: false } means the lock was not free in
  * time — the caller then re-reads the file instead of writing.
  */
-type LockOptions = { waitMs?: number; staleMs?: number; pollMs?: number };
+type LockOptions = { waitMs?: number; staleMs?: number; pollMs?: number; reclaimStale?: boolean };
 /** How long a caller waits for a lock another holder keeps, unless it says otherwise. */
 export const LOCK_WAIT_MS = 15_000;
 
 /** One attempt. 'taken' = this caller now holds it; 'busy' = wait and try again; 'never' = it can't be locked here. */
-function tryTakeLock(lock: string, me: string, staleMs: number): 'taken' | 'busy' | 'never' {
+function tryTakeLock(lock: string, me: string, staleMs: number, reclaimStale = true): 'taken' | 'busy' | 'never' {
   let st: fs.Stats | null = null;
   try { st = fs.lstatSync(lock); } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return 'never';
   }
   if (st) {
     if (!st.isFile()) throw new LockError(`The lock path is not a regular file, so nothing can be written safely. Remove it: ${lock}`);
-    if (Date.now() - st.mtimeMs <= staleMs) return 'busy';
+    // Update runs opt out of stale takeover: filesystem check/rename cannot fence a replacement
+    // owner. Bounded busy is safer than overlapping receipt callbacks or stale local writes.
+    if (!reclaimStale || Date.now() - st.mtimeMs <= staleMs) return 'busy';
     // Stale. Claim it by renaming it away: of several waiters, only one rename succeeds.
     const claim = `${lock}.${randomBytes(6).toString('hex')}.stale`;
     try {
@@ -309,7 +313,7 @@ export async function withFileLock<T>(file: string, fn: () => Promise<T>, opts: 
   const deadline = Date.now() + (opts.waitMs ?? LOCK_WAIT_MS);
   for (let first = true; ; first = false) {
     if (!first && Date.now() >= deadline) return { held: false, why: 'held' };
-    const got = tryTakeLock(lock, me, opts.staleMs ?? LOCK_STALE_MS);
+    const got = tryTakeLock(lock, me, opts.staleMs ?? LOCK_STALE_MS, opts.reclaimStale);
     if (got === 'taken') break;
     if (got === 'never') return { held: false, why: 'unusable' };
     await new Promise<void>((r) => setTimeout(r, opts.pollMs ?? 100));

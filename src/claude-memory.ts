@@ -12,6 +12,7 @@
 //   const memory = betaMemoryTool(claudeMemoryHandlers(await connectDecoyMemory()));
 
 import { CATEGORY_NAMES, FROM_OTHER_MARK, stripBullet, withoutFromMark, type ToolCaller } from './mem0-tools.js';
+import { lineMemory } from './memory-style.js';
 import { oneLine } from './context-graph.js';
 
 /** Connect to the user's Decoy memory in-process, with this machine's paired bridge credentials
@@ -85,7 +86,7 @@ export function claudeMemoryHandlers(client: ToolCaller): ClaudeMemoryHandlers {
   const call = async <T,>(name: string, args: Record<string, unknown>): Promise<T> => {
     const r = await client.callTool({ name, arguments: args }) as { content: { text: string }[]; isError?: boolean };
     const body = JSON.parse(r.content[0].text);
-    if (r.isError) throw new Error(body.error ?? `${name} failed`);
+    if (r.isError) throw new Error(body.style_held ? JSON.stringify(body) : body.error ?? `${name} failed`);
     return body as T;
   };
   const all = async () => (await call<{ results: Item[] }>('get_memories', { page_size: 10_000 })).results;
@@ -108,7 +109,7 @@ export function claudeMemoryHandlers(client: ToolCaller): ClaudeMemoryHandlers {
     let added = 0;
     for (const text of texts) {
       const r = await call<{ results: unknown[] }>('add_memory', {
-        text, ...(category ? { categories: [category] } : file !== UNSORTED ? { metadata: { file } } : {}),
+        ...lineMemory(text, 'Saved through the Claude memory tool.'), ...(category ? { categories: [category] } : file !== UNSORTED ? { metadata: { file } } : {}),
         confirm_new: true, // a line written to the file is its own memory; a changed line goes through update_memory
       });
       added += r.results.length;

@@ -1,0 +1,16 @@
+{
+  "revision": "2026-11-30",
+  "prompt_digest": "7139231c4e7a865595fb9fc2ee52d94a3d12bd9ffc4d588807ca8c13c7c349cf",
+  "required_tools": [
+    "add_memory",
+    "credential_get",
+    "decoy_list",
+    "decoy_update_applied",
+    "get_memories",
+    "list_topics",
+    "my_permissions",
+    "request_access",
+    "search_memories",
+    "update_memory"
+  ]
+}

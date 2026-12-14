@@ -30,6 +30,7 @@ export const TOOL_TITLES: Readonly<Record<string, string>> = {
   // Access
   my_permissions: 'Check access',
   request_access: 'Ask for access',
+  decoy_update_applied: 'Record Decoy refresh',
   // Utility
   password_generate: 'Make a password',
   // Memories
@@ -37,6 +38,7 @@ export const TOOL_TITLES: Readonly<Record<string, string>> = {
   search_memories: 'Search memories',
   get_memories: 'List memories',
   get_memory: 'Read a memory',
+  refresh_memories: 'Refresh your memories',
   update_memory: 'Edit a memory',
   delete_memory: 'Delete a memory',
   list_topics: 'List topics',

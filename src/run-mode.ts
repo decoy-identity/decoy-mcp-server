@@ -8,17 +8,31 @@ import { constants } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { Transform } from 'node:stream';
 import { UsageError } from './call-mode.js';
-import { makeScrubber, secretForms } from './scrub.js';
+import { makeScrubber, numericSecretDigits, secretForms } from './scrub.js';
 
 export const RUN_USAGE = 'Usage: decoy-mcp-server run [--env NAME=<ref>]... [--env-file <file>] [--aws <host|account-id>] -- <command> [args...]';
 export const HIDDEN = '[hidden by Decoy]';
-export const RUN_SCRUB_OPTIONS = { minLength: 4, hex: true, replacement: HIDDEN, jwtPieces: false };
-export interface SecretRef { host?: string; id?: string; field: 'password' | 'username' | 'totp' | 'note'; label?: string }
+export const RUN_SCRUB_OPTIONS = { minLength: 4, hex: true, replacement: HIDDEN, jwtPieces: false, digitSequences: true };
+export interface AccountSecretRef { kind?: 'account'; host?: string; id?: string; field: 'password' | 'username' | 'totp' | 'note'; label?: string }
+export interface PersonalSecretRef { kind: 'personal'; id?: string; label?: string; field?: string }
+export type SecretRef = AccountSecretRef | PersonalSecretRef;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function parseSecretRef(ref: string): SecretRef {
   const match = /^decoy:\/\/(.+)$/i.exec(ref);
   if (!match) throw new UsageError('Invalid secret reference. Use decoy://<host>/<field> or decoy://id/<uuid>/field/<label>.');
   const parts = match[1].split('/');
+  if (parts[0].toLowerCase() === 'personal') {
+    if (parts[1]?.toLowerCase() === 'custom' && parts.length === 3) {
+      let label: string;
+      try { label = decodeURIComponent(parts[2]); } catch { throw new UsageError('The personal label has an invalid percent escape.'); }
+      if (!label.trim() || label.length > 200) throw new UsageError('The personal label must be 1 to 200 characters.');
+      return { kind: 'personal', label };
+    }
+    if (!UUID.test(parts[1] ?? '') || parts.length > 3 || (parts.length === 3 && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(parts[2]))) {
+      throw new UsageError('Use decoy://personal/<uuid>[/<field>] or decoy://personal/custom/<label>.');
+    }
+    return { kind: 'personal', id: parts[1].toLowerCase(), ...(parts[2] ? { field: parts[2] } : {}) };
+  }
   if (parts[0].toLowerCase() === 'account') parts.shift();
   let target: { host: string } | { id: string };
   if (parts[0]?.toLowerCase() === 'id') {
@@ -38,7 +52,7 @@ export function parseSecretRef(ref: string): SecretRef {
   }
   const field = (parts[0] ?? 'password').toLowerCase();
   if (parts.length > 1 || !['password', 'username', 'totp', 'note'].includes(field)) throw new UsageError('A secret reference names password, username, totp, note, or field/<label>.');
-  return { ...target, field: field as SecretRef['field'] };
+  return { ...target, field: field as AccountSecretRef['field'] };
 }
 
 export interface RunArgs { env: Record<string, string>; aws?: string; command: string; args: string[] }
@@ -85,7 +99,9 @@ export function streamingMasker(values: string[]): Transform {
   // Long values match at every 16-character piece. Retain 15 characters for those;
   // only shorter values need a whole encoded form held back. A private key must not
   // buffer kilobytes of unrelated progress until the command exits.
-  const hold = Math.max(16, ...secrets.filter(s => s.length < 16).flatMap(s => secretForms(s, 4, true).map(f => f.length))) - 1;
+  // Numeric variants can be up to twice the digit count minus one (one separator per gap).
+  const hold = Math.max(16, ...secrets.filter(s => s.length < 16).flatMap(s => secretForms(s, 4, true).map(f => f.length)),
+    ...secrets.map(s => numericSecretDigits(s)?.length ?? 0).map(n => 2 * n - 1)) - 1;
   const decoder = new StringDecoder('utf8');
   let pending = '';
   return new Transform({

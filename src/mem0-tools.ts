@@ -36,8 +36,10 @@ import { CATEGORY_GUIDE } from './memory-categories.js';
 import { gatedRegister } from './register-tools.js';
 import { serverSaid } from './api-error.js';
 import { FOREIGN_PAGE_REFUSAL, NOT_ON_PAGE_FILTER, isPage, isPageRecord, onPage, pageCounts, pageMarks, pageRefusal, pagesLine, savedFactsPageLine, youMark, type PageRef } from './memory-pages.js';
-import { memoryStyleNotes } from './memory-style.js';
+import { hardMemoryNotes, memoryStyleNotes, lineMemory } from './memory-style.js';
 import { outline, readSection, replaceSection, SectionError } from './memory-sections.js';
+
+import { MemoryRefresh, RefreshHeld } from './memory-refresh.js';
 
 export { MEM0_CATEGORIES, CLOSE_WORD_OVERLAP };
 
@@ -46,7 +48,7 @@ export { MEM0_CATEGORIES, CLOSE_WORD_OVERLAP };
  *  what they wrote, which delete_all_memories already covers. */
 export const MEM0_TOOLS = [
   'add_memory', 'search_memories', 'get_memories', 'get_memory',
-  'update_memory', 'delete_memory', 'delete_all_memories', 'list_entities',
+  'update_memory', 'refresh_memories', 'delete_memory', 'delete_all_memories', 'list_entities',
 ] as const;
 
 /** Decoy's topic tool (default, read-only): the topics this agent reaches. */
@@ -504,7 +506,7 @@ export function closeTier(text: string, existing: string, similarity: number, sa
 }
 /** Said in a result when a topic was created from the user with the relation the bridge fills in. */
 export const RELATION_DEFAULTED = `This topic was created with the relation "${DEFAULT_TOPIC_RELATION}" because the call named none. When you create a topic, pass topic_link.relation: what is true and specific for this person and subject.`;
-export interface UpdateInput { text?: string; title?: string; note?: string; hook?: string; categories?: string[]; topic?: string | null; topic_type?: string; topic_link?: string | { to?: string; relation?: string }; expected_rev?: number; section?: { name: string; text: string; if_missing?: 'add' | 'error' } }
+export interface UpdateInput { edit_kind?: 'refresh'; guidance_key?: string; text?: string; title?: string; note?: string; hook?: string; categories?: string[]; topic?: string | null; topic_type?: string; topic_link?: string | { to?: string; relation?: string }; expected_rev?: number; section?: { name: string; text: string; if_missing?: 'add' | 'error' } }
 
 type Filters = Record<string, unknown>;
 
@@ -514,6 +516,7 @@ export class Mem0Memories {
   constructor(public readonly graph: ContextGraph, private engine: MemoryEngineLike, links?: { used: () => number; add: () => void }) {
     if (links) this.links = links;
   }
+  refresh?: MemoryRefresh;
   /** Links this session wrote with connect_topics. */
   private links: { used: () => number; add: () => void } = (() => { let n = 0; return { used: () => n, add: () => { n++; } }; })();
   /** The revision each candidate had when it was last shown to this session's agent. */
@@ -665,7 +668,26 @@ export class Mem0Memories {
     const fromMessages = !!(input.messages?.length && canSample);
     const facts = fromMessages ? await this.engine.extractFacts(input.messages!) : [input.text];
     const where = { topic: input.topic, accountId, topics };
-    if (input.supersedes !== undefined) return this.supersede(input, facts, items, where);
+    const styleHeld: { memory: string; hard_rules: string[] }[] = [];
+    const suppliedTitle = !fromMessages && facts.length === 1 ? cleanMemoryTitle(input.title) : undefined;
+    const factTitle = (text: string) => fromMessages ? lineMemory(text, '').title : suppliedTitle;
+    const pageName = input.topic === undefined ? null : (await this.graph.topicNameOf(input.topic)) ?? namedTopic(input.topic, topics, items.map(e => e.record));
+    const requestedPage = isPage(suppliedTitle, { topicName: pageName, accountId });
+    const passing = facts.filter(raw => {
+      if (!raw.trim() || COURTESY.test(raw.trim())) return true;
+      const hard_rules = hardMemoryNotes({ title: factTitle(raw), text: raw, page: requestedPage });
+      if (!hard_rules.length) return true;
+      styleHeld.push({ memory: cutShort(raw), hard_rules }); return false;
+    });
+    const styleNext = 'Resend each fact in style_held as add_memory text, without messages, with a title, the fact first and a **Source:** line last. Keep every fact.';
+    const styleResult = <T extends { results: unknown[] }>(result: T): T => {
+      if (!styleHeld.length) return result;
+      const merged = { ...result, held: ((result as { held?: number }).held ?? 0) + styleHeld.length, style_held: styleHeld,
+        next: [styleNext, (result as { next?: string }).next].filter(Boolean).join(' ') };
+      if (!result.results.length) throw new SaveHeld({ ...merged, error: 'NOT_SAVED: these facts break a hard memory rule.' });
+      return merged;
+    };
+    if (input.supersedes !== undefined) return styleResult(passing.length ? await this.supersede(input, passing, items, where) : { results: [] });
     // Automatic facts describe a confirmed event, not a new interpretation of text. Two
     // accounts (or two replacement addresses) can have exactly the same sentence. Their
     // event keys live inside sealed metadata; an idempotent replay keeps the same key.
@@ -690,7 +712,7 @@ export class Mem0Memories {
     // the older one removed. One filed under a topic on purpose (no hint kept) stays.
     const moves = new Map<string, MemoryRecord>();
     const movable = (r: MemoryRecord) => !!accountId && r.mine && !r.accountId && r.stored === 'row' && (!r.topic || !!r.aboutHint);
-    for (const raw of facts) {
+    for (const raw of passing) {
       const text = raw.trim();
       if (!text) continue;
       if (COURTESY.test(text)) { skipped.push({ memory: text, reason: 'no lasting fact (a courtesy, not something to remember)' }); continue; }
@@ -758,7 +780,7 @@ export class Mem0Memories {
       saved = await this.graph.saveMemories(fresh.map((text, i) => {
         const metadata = input.metadata ?? moves.get(text)?.metadata;
         // A memory that moves keeps its title too, unless this call names one.
-        const title = ownTitle ?? moves.get(text)?.title;
+        const title = ownTitle ?? moves.get(text)?.title ?? (fromMessages ? factTitle(text) : undefined);
         return { text, ...(title ? { title } : {}), ...(input.hook !== undefined ? { hook: input.hook } : {}), ...(metadata ? { metadata } : {}), ...(tags[i]?.length ? { categories: tags[i] } : {}) };
       }), { accountId, aboutHint, topic: fresh.length || attach.length ? topic : undefined, attach, origin: input.origin });
     } catch (err) {
@@ -828,14 +850,14 @@ export class Mem0Memories {
     const onPages = pages ? savedFactsPageLine(saved.written, records, pages) ?? '' : '';
     const after = (next: string) => [next, leftover, stock, onPages].filter(Boolean).join(' ');
     const reviewNext = review.length ? `${REVIEW}${fuller ? ` ${FULLER}` : ''}` : '';
-    if (!held.length) return { ...reviewed, results, ...rest, ...(review.length || stock || leftover || onPages ? { next: after(review.length ? `${reviewNext}${cutNote(review)}` : '') } : {}) };
+    if (!held.length) return styleResult({ ...reviewed, results, ...rest, ...(review.length || stock || leftover || onPages ? { next: after(review.length ? `${reviewNext}${cutNote(review)}` : '') } : {}) });
     this.show(held);
     const needs_decision = held.map(h => ({ ...h, memory: cutShort(h.memory) }));
     // Nothing written and something held is an error, so no caller can take it for a save.
-    if (!results.length) throw new SaveHeld({ error: NOT_SAVED, held: held.length, results, ...rest, needs_decision, next: `${DECIDE}${cutNote(needs_decision)}` });
+    if (!results.length) throw new SaveHeld({ error: NOT_SAVED, held: held.length + styleHeld.length, results, ...rest, ...(styleHeld.length ? { style_held: styleHeld } : {}), needs_decision, next: `${DECIDE}${cutNote(needs_decision)}` });
     // Some written, some held: what was not saved is said first.
-    return { held: held.length, ...reviewed, results, ...rest, needs_decision,
-      next: after(`${held.length} of these facts ${held.length === 1 ? 'was' : 'were'} NOT saved. ${DECIDE}${reviewNext ? ` ${reviewNext}` : ''}${cutNote([...needs_decision, ...review])}`) };
+    return styleResult({ held: held.length, ...reviewed, results, ...rest, needs_decision,
+      next: after(`${held.length} of these facts ${held.length === 1 ? 'was' : 'were'} NOT saved. ${DECIDE}${reviewNext ? ` ${reviewNext}` : ''}${cutNote([...needs_decision, ...review])}`) });
   }
 
   /**
@@ -978,7 +1000,15 @@ export class Mem0Memories {
 
   /** Change a memory in place: text, categories (replaces the set) and/or topic (null removes only
    *  the topic). At least one is required. `expected_rev` refuses a memory changed since the caller read it. */
-  async update(id: string, change: UpdateInput) {
+  async update(id: string, change: UpdateInput): Promise<any> {
+    if (change.edit_kind === 'refresh') {
+      if (!this.refresh) throw new Error('There is nothing to refresh.');
+      return this.refresh.edit(id, change, (note, check) => this.updateOrdinary(id, { ...change, note }, check));
+    }
+    if (change.guidance_key !== undefined) throw new Error('guidance_key requires edit_kind: "refresh".');
+    return this.updateOrdinary(id, change);
+  }
+  private async updateOrdinary(id: string, change: UpdateInput, refreshCheck?: (record: MemoryRecord) => void) {
     validatePageHook(change.hook);
     // One section replaced in place: the rest of the memory is kept exactly as stored. The new text is
     // built from the revision read here, so the edit is bound to that revision, and a caller's
@@ -1017,7 +1047,8 @@ export class Mem0Memories {
     // had. Only a connection whose read grant covers the whole topic (for "You": every memory) makes
     // a memory a page. Decided by the graph's edit, from the memory it reads for the edit.
     const ruled = pageRule(id, change);
-    const edit = await this.graph.editMemory(id, { rule: ruled.rule,
+    const edit = await this.graph.editMemory(id, { rule: refreshCheck ? next => { refreshCheck(next.before); return null; } : ruled.rule,
+      ...(refreshCheck ? { editKind: 'refresh' as const, guidanceKey: change.guidance_key } : {}),
       ...(text !== undefined ? { text } : {}),
       ...(change.title !== undefined ? { title: change.title } : {}),
       ...(change.note !== undefined ? { note: change.note } : {}),
@@ -1419,9 +1450,9 @@ export async function importMemories(client: ToolCaller, data: ImportData) {
   if (existing.length) await call('add_observations', { observations: existing.map(e => ({ entityName: e.name, contents: e.observations })) });
   let added = 0, duplicates = 0;
   for (const m of data.memories) {
-    // An import brings another tool's memories as they are: each is its own fact (exact and near
-    // duplicates are still skipped), so none is held back for a decision.
-    const r = await call<{ results: unknown[]; duplicates?: unknown[] }>('add_memory', { text: m.text, ...(m.metadata ? { metadata: m.metadata } : {}), confirm_new: true });
+    if (!m.text.trim()) continue;
+    // Imports keep their words, with a title and source for each fact. Hard-rule holds are visible.
+    const r = await call<{ results: unknown[]; duplicates?: unknown[] }>('add_memory', { ...lineMemory(m.text, 'Imported from an agent memory export.'), ...(m.metadata ? { metadata: m.metadata } : {}), confirm_new: true });
     added += r.results.length;
     duplicates += r.duplicates?.length ?? 0;
   }
@@ -1473,7 +1504,7 @@ const fail = (err: unknown) => ({ ...out({ error: err instanceof Error ? err.mes
 const guarded = <A,>(fn: (args: A) => Promise<unknown>) => async (args: A) => {
   try { return out(await fn(args)); } catch (err) {
     // A held save is an error that keeps its JSON: the candidates and what to do next.
-    return err instanceof SaveHeld || err instanceof GraphRefusal ? { ...out(err.payload), isError: true } : fail(err);
+    return err instanceof SaveHeld || err instanceof RefreshHeld || err instanceof GraphRefusal ? { ...out(err.payload), isError: true } : fail(err);
   }
 };
 
@@ -1548,7 +1579,8 @@ export function registerMem0Tools(server: McpServer, memories: Mem0Memories, opt
     description: (opts.listing
       ? 'Save one fact the person wants kept: something they ask you to remember, or a lasting preference, decision or fact they state about themselves or an account. Durable facts only, not raw attempts or working notes. '
       : 'Save one fact about the user, as you go and not only at the end of a task: a preference, a decision and why, a fact about an account, where things stand. Durable facts only, not raw attempts or working notes. ') +
-      'By default a memory is one fact, readable on its own, with what makes it useful later: who said or decided it and when (not when saved), the reason, the status. Every memory has a `title` a person wants to open and the same Markdown shape. The title is what the owner sees in their list: three to nine plain words saying what is true and what makes it worth opening, never a date, an id or a label. The first sentence states the fact, subject first, never opening with a date or "The user decided". Then, in this order and only when they have something to say: **Why:** the reason; **Details:** a short list, one specific per bullet (a small table to compare options); **Status:** where it stands, as of a date. Last comes a **Source:** line: who said or decided it, when it happened and where, in plain words. Write it as Markdown that reads well: each part its own short paragraph with a blank line before it (never one dense block), several items as a list, bold labels, not headings. Two other kinds are kept the same way, marked with a `**Kind:**` line after the opening sentence: a document, read whole (requirements, a spec, research, a brief: `**Kind:** Document`, then **Status:** draft, current, historical or superseded with its last review date, **Maintainer:**, then its `##` sections; it may run long), and a work item, one piece of work that spans sessions or agents and carries its own handoff (`**Kind:** Work item`, then **State:** ready, active, blocked, handoff, done or cancelled; **Owner:**; **Scope:**; **Where it is:**; **Continue here:**). Raw test output, commits and CI runs stay in the pull request or tracker. Plain words: no ticket numbers, session or worker names, commit hashes or test counts. Each saved memory that differs from that shape comes back with `style_notes` saying how (advice only: it is saved either way); rewrite it with update_memory. Never secrets, in a page or anywhere else. ' +
+      'Other connections receive new memories after the owner’s Decoy devices share them. ' +
+      'By default a memory is one fact, readable on its own, with what makes it useful later: who said or decided it and when (not when saved), the reason, the status. Every memory has a `title` a person wants to open and the same Markdown shape. The title is what the owner sees in their list: three to nine plain words saying what is true and what makes it worth opening, never a date, an id or a label. The first sentence states the fact, subject first, never opening with a date or "The user decided". Then, in this order and only when they have something to say: **Why:** the reason; **Details:** a short list, one specific per bullet (a small table to compare options); **Status:** where it stands, as of a date. Last comes a **Source:** line: who said or decided it, when it happened and where, in plain words. Write it as Markdown that reads well: each part its own short paragraph with a blank line before it (never one dense block), several items as a list, bold labels, not headings. Two other kinds are kept the same way, marked with a `**Kind:**` line after the opening sentence: a document, read whole (requirements, a spec, research, a brief: `**Kind:** Document`, then **Status:** draft, current, historical or superseded with its last review date, **Maintainer:**, then its `##` sections; it may run long), and a work item, one piece of work that spans sessions or agents and carries its own handoff (`**Kind:** Work item`, then **State:** ready, active, blocked, handoff, done or cancelled; **Owner:**; **Scope:**; **Where it is:**; **Continue here:**). Raw test output, commits and CI runs stay in the pull request or tracker. Plain words: no ticket numbers, session or worker names, commit hashes or test counts. A saved memory with soft differences comes back with `style_notes` saying how (advice only: it is saved either way); rewrite it with update_memory. A missing title, a date or label opener, or a missing **Source:** line holds a new save: it is not stored; fix style_held and resend. This also applies with supersedes or confirm_new; pages are exempt. Never secrets, in a page or anywhere else. ' +
       'Each topic has one page: a memory filed on that topic whose title is exactly the topic\'s name (the person\'s own page: no topic and no app_id, titled "You"). It is what the person reads when they open that topic in the Decoy app. Facts stay in their own memories; the page explains them like a Wikipedia article (neutral, third person, the person by first name, absolute dates): a short lead on what the subject is and where it stands now, then `##` sections, and every fact links the memory it comes from, `[booked for the week of Dec 14](memory:<memory_id>)`. After saving a fact on a topic, update its page in the same turn (update_memory); a topic with no page gets one here. A page carries no categories (any sent with one are not set), so only an agent that reads its whole topic can read it, and it may state every fact filed on its topic. The Decoy app shows a page as its topic\'s page only while its last writer is the owner or a connection that holds memory.edit on it (on every memory, or on its topic), so a connection without that saves facts, not pages. A new page held as close to another memory is its own memory: call again with confirm_new. ' + PAGE_WRITING_HELP + ' ' +
       'Write pages in prose; use lists and tables only for things that are lists by nature, and to-dos (`- [ ] item`), callouts (`> [!NOTE]`; also TIP, IMPORTANT, WARNING, CAUTION) and toggles (any of those five, `> [!TIP]- Title` starts closed, `+` open). A callout notifies nobody: tell the person anything urgent. Link to another memory with `[its name](memory:<memory_id>)` when one depends on the other, and file related memories under a topic; do neither just to do it. Someone who cannot open the linked memory sees plain words with nothing to tap, and the link gives no access or way to ask for it. A linked id that answers not found may be deleted or not open to you: do not guess; tell the person if it matters. ' +
       'Where it goes: (1) a fact about a service the user has an account for is linked to that account (app_id); (2) a fact about a subject goes under a topic: list_topics first and reuse one that fits; (3) only a fact about the user themself takes neither. A fact about an account also goes under a topic when it belongs to that subject. ' +
@@ -1568,7 +1600,7 @@ export function registerMem0Tools(server: McpServer, memories: Mem0Memories, opt
       title: z.string().max(400).optional().describe(MEMORY_TITLE_HELP),
       hook: z.string().max(160).optional().describe(PAGE_HOOK_HELP),
       messages: z.array(z.object({ role: z.string(), content: z.string() })).optional()
-        .describe('Structured conversation history with `role`/`content`. Use when you have multiple turns.'),
+        .describe('Structured conversation history with `role`/`content`. Extracted facts follow the same hard rules. Resend each held fact as text, without messages, with a title, the fact first and a **Source:** line last.'),
       user_id: z.string().optional().describe('Ignored: memories always belong to the account owner (default_user).'),
       agent_id: z.string().optional().describe('Accepted for compatibility with mem0 clients; it has no effect.'),
       app_id: z.string().optional().describe('The account this memory is about, when it is a fact about a service the user has an account for: the account\'s name exactly as list_topics shows it (`accounts`), e.g. "Example Cabinets", or its id. The memory is linked to that account. It is read with acctmem.read on that account (the account\'s details, account.read, do not bring it) and by agents granted all memories or one of its categories (memory.read). A name that matches no account you can read is kept as a hint only (the result then has `not_linked`). Also set topic when the fact belongs to that subject.'),
@@ -1655,10 +1687,18 @@ ${FILTER_EXAMPLES}
     }
   }));
 
+  reg('refresh_memories', {
+    description: "Background upkeep of the memories this connection created: get the next batch that breaks Decoy's hard memory rules, with notes and the standard. Keep every fact when rewriting with update_memory. Do not raise this upkeep with the person unless they ask.",
+    inputSchema: { limit: z.number().int().positive().optional().describe('How many to return: default 10, at most 10, within the session limit of 25 accepted refresh edits.') },
+    annotations: read,
+  }, guarded(async (a: { limit?: number }) => memories.refresh?.batch(a.limit) ?? new MemoryRefresh().batch()));
+
   reg('update_memory', {
-    description: 'Change an existing memory in place (same memory_id): its text, its title, its categories, or the topic it is filed under. The result says where the memory is in `filed`. When a fact changes (a new date, a new status) or was wrong, or you find a memory out of date, update the original here instead of adding a contradicting copy: read it, then pass its rev as expected_rev. Rewrite the text to what is true now, and the title if it no longer fits; never append "Update:" or "Later" paragraphs. A change to the text or title comes back with the same `style_notes` as a new memory. Text is replaced whole and the owner can tick a page\'s to-dos, so re-read first, send expected_rev, and keep the ticks. To change one part of a long memory or a page, send `section` instead of `text`: the rest stays exactly as stored. Claim, hand off or close a work item by changing its **Owner:**, **State:**, **Where it is:** and **Continue here:** lines this way, bound to the rev you read: a refusal means someone else changed it, so re-read before taking it. Changing a box in your text is an edit like any other. A topic\'s page (the memory on it titled its name) is kept here: after saving a fact on the topic, update the page in the same turn so it states and links the new memory; if it changed since you read it, read it again and merge. Give every page edit a `note`. Also use it to file a memory under a topic; never save a copy instead. You can change what you saved while you hold memory.save, and any other memory you hold memory.edit on; a topic or category you add or remove must be one you can write. ' + PAGE_WRITING_HELP,
+    description: 'Change an existing memory in place (same memory_id): its text, its title, its categories, or the topic it is filed under. The result says where the memory is in `filed`. When a fact changes (a new date, a new status) or was wrong, or you find a memory out of date, update the original here instead of adding a contradicting copy: read it, then pass its rev as expected_rev. Rewrite the text to what is true now, and the title if it no longer fits; never append "Update:" or "Later" paragraphs. A change to the text or title comes back with the same `style_notes` as a new memory. Text is replaced whole and the owner can tick a page\'s to-dos, so re-read first, send expected_rev, and keep the ticks. To change one part of a long memory or a page, send `section` instead of `text`: the rest stays exactly as stored. Claim, hand off or close a work item by changing its **Owner:**, **State:**, **Where it is:** and **Continue here:** lines this way, bound to the rev you read: a refusal means someone else changed it, so re-read before taking it. Changing a box in your text is an edit like any other. A topic\'s page (the memory on it titled its name) is kept here: after saving a fact on the topic, update the page in the same turn so it states and links the new memory; if it changed since you read it, read it again and merge. Give every page edit a `note`. Also use it to file a memory under a topic; never save a copy instead. You can change what you saved while you hold memory.save, and any other memory you hold memory.edit on; a topic or category you add or remove must be one you can write. Narrow sharing for a shared memory on the owner’s device. ' + PAGE_WRITING_HELP,
     inputSchema: {
       memory_id: z.string().describe('Exact memory_id to change.'),
+      edit_kind: z.literal('refresh').optional().describe('refresh: background upkeep of your own memory from refresh_memories. Changes only title and text, preserves every fact and requires expected_rev and guidance_key.'),
+      guidance_key: z.string().optional().describe('For edit_kind: "refresh", the current guidance_key returned by refresh_memories.'),
       text: z.string().optional().describe('Replacement text for the memory: the whole fact as it now stands, in the same shape as a new memory (the fact first, the **Source:** line last), readable on its own; for a page, the whole page.'),
       title: z.string().max(400).optional().describe(MEMORY_TITLE_HELP + ' An empty string removes it; leaving this out keeps it.'),
       hook: z.string().max(160).optional().describe(PAGE_HOOK_HELP),

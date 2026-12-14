@@ -36,17 +36,26 @@ function pieceSource(form: string, isRawJwt: boolean): { text: string; shared: n
   return { text: form.slice(form.indexOf('.') + 1), shared: SHARED_PAYLOAD_PREFIX };
 }
 
-export function makeScrubber(secrets: () => Array<string | undefined | null>, options: { minLength?: number; hex?: boolean; replacement?: string; jwtPieces?: boolean } = {}): (text: string, onMatch?: (start: number, end: number) => void) => string {
+/** Numeric run values also match with one optional space, dash or dot between any digits. */
+export function numericSecretDigits(secret: string): string | null {
+  const digits = secret.replace(/[^0-9]/g, '');
+  return digits.length >= 6 && digits.length >= secret.length * 0.8 ? digits : null;
+}
+
+export function makeScrubber(secrets: () => Array<string | undefined | null>, options: { minLength?: number; hex?: boolean; replacement?: string; jwtPieces?: boolean; digitSequences?: boolean } = {}): (text: string, onMatch?: (start: number, end: number) => void) => string {
   const minLength = options.minLength ?? MIN_PIECE, replacement = options.replacement ?? REMOVED;
   let cacheKey = '';
-  let cached: { whole: string[]; sources: string[]; grams: Map<string, Array<[number, number]>> } | null = null;
+  let cached: { whole: string[]; sources: string[]; grams: Map<string, Array<[number, number]>>; numbers: RegExp[] } | null = null;
   const prepare = () => {
     const list = [...new Set(secrets().filter((s): s is string => typeof s === 'string' && s.length >= minLength))];
     const key = list.join('\u0000');
     if (cached && key === cacheKey) return cached;
     const whole: string[] = [], sources: string[] = [];
+    const numbers: RegExp[] = [];
     const grams = new Map<string, Array<[number, number]>>();
     for (const secret of list) {
+      const digits = options.digitSequences ? numericSecretDigits(secret) : null;
+      if (digits) numbers.push(new RegExp(digits.split('').join('[ .-]?'), 'y'));
       const isJwt = options.jwtPieces !== false && /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(secret);
       for (const form of secretForms(secret, minLength, options.hex)) {
         whole.push(form);
@@ -64,7 +73,7 @@ export function makeScrubber(secrets: () => Array<string | undefined | null>, op
     }
     whole.sort((a, b) => b.length - a.length);
     cacheKey = key;
-    return (cached = { whole, sources, grams });
+    return (cached = { whole, sources, grams, numbers });
   };
 
   return (text: string, onMatch?: (start: number, end: number) => void): string => {
@@ -76,6 +85,10 @@ export function makeScrubber(secrets: () => Array<string | undefined | null>, op
     let i = 0, copiedTo = 0;
     while (i + minLength <= text.length) {
       let best = p.whole.find((w) => text.startsWith(w, i))?.length ?? 0;
+      for (const number of p.numbers) {
+        number.lastIndex = i;
+        best = Math.max(best, number.exec(text)?.[0].length ?? 0);
+      }
       const hits = p.grams.get(text.slice(i, i + MIN_PIECE)) ?? [];
       for (const [si, at] of hits) {
         const src = p.sources[si]!;

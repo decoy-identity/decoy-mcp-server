@@ -78,9 +78,32 @@ export function isNewer(change: GuidanceChange, shown: string | null): boolean {
   return change.date > date || (change.date === date && change.key !== shown);
 }
 
+/** The hard-rule check this bridge enforces. */
+export const MEMORY_CHECK_VERSION = 1;
+export interface RefreshTarget { key: string; date: string; check: number }
+const REFRESH_KEY = /^(\d{4}-\d{2}-\d{2}):([1-9]\d*)$/;
+/** One validator for the feed, cache and policies. */
+export function parseRefreshTarget(value: unknown): RefreshTarget | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { key, date, check } = value as Record<string, unknown>;
+  if (typeof key !== 'string' || key.length > 100 || typeof date !== 'string') return null;
+  const match = REFRESH_KEY.exec(key);
+  if (!match || date !== match[1] || !Number.isSafeInteger(check) || (check as number) < 1) return null;
+  const day = new Date(`${date}T00:00:00Z`);
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date) return null;
+  return { key, date, check: check as number };
+}
+export function refreshNewer(key: string, finished: string | null): boolean {
+  const next = REFRESH_KEY.exec(key), old = finished && REFRESH_KEY.exec(finished);
+  return !!next && (!old || next[1] > old[1] || (next[1] === old[1] && BigInt(next[2]) > BigInt(old[2])));
+}
+export const guidanceVersion = (value: unknown): string | null => typeof value === 'string' && /^[0-9a-f]{8,64}$/.test(value) ? value : null;
+
 export interface GuidanceFeed {
   /** The newest change, when it has arrived within `waitMs`; null when there is none or not yet. */
   newest(waitMs: number): Promise<GuidanceChange | null>;
+  refresh?(waitMs: number): Promise<RefreshTarget | null>;
+  version?(waitMs: number): Promise<string | null>;
   /** A released bridge version from the same document, independent of its change history. */
   latestBridge?(waitMs: number): Promise<string | null>;
 }
@@ -91,26 +114,26 @@ export function guidanceFeed(opts: { url?: string; fetch?: typeof fetch; now?: (
   cacheFile?: string | null } = {}): GuidanceFeed {
   const url = opts.url ?? GUIDANCE_URL;
   const now = opts.now ?? Date.now;
-  type Facts = { change: GuidanceChange | null; latest: string | null };
+  type Facts = { change: GuidanceChange | null; latest: string | null; refresh: RefreshTarget | null; version: string | null };
   const release = (v: unknown): string | null => typeof v === 'string' && PLAIN_VERSION.test(v) ? v : null;
-  const empty: Facts = { change: null, latest: null };
+  const empty: Facts = { change: null, latest: null, refresh: null, version: null };
   let held: { at: number; answer: Promise<Facts> } | null = null;
   /** What another process fetched within the hour, if anything is kept. */
   const kept = (): { at: number; facts: Facts } | null => {
     if (!opts.cacheFile) return null;
     try {
-      const o = JSON.parse(readSecretFile(opts.cacheFile) ?? 'null') as { at?: unknown; change?: unknown; latest?: unknown } | null;
+      const o = JSON.parse(readSecretFile(opts.cacheFile) ?? 'null') as { at?: unknown; change?: unknown; latest?: unknown; refresh?: unknown; version?: unknown } | null;
       if (!o || typeof o.at !== 'number' || !Number.isFinite(o.at) || o.at > now()) return null;
       // Read back through the same checks as the file itself.
       const change = o.change === null ? null : newestChange({ changes: [o.change] });
       if (o.change !== null && !change) return null;
-      return { at: o.at, facts: { change, latest: release(o.latest) } };
+      return { at: o.at, facts: { change, latest: release(o.latest), refresh: parseRefreshTarget(o.refresh), version: guidanceVersion(o.version) } };
     } catch { return null; }
   };
-  const keep = (at: number, { change, latest }: Facts) => {
+  const keep = (at: number, { change, latest, refresh, version }: Facts) => {
     if (!opts.cacheFile) return;
     const raw = change ? { date: change.date, summary: change.summary, pages: [change.url.startsWith(`${SITE}/`) && change.url !== GUIDANCE_URL ? change.url.slice(SITE.length) : ''] } : null;
-    try { writeSecretFile(opts.cacheFile, `${JSON.stringify({ at, change: raw, latest })}\n`); } catch { /* this process only */ }
+    try { writeSecretFile(opts.cacheFile, `${JSON.stringify({ at, change: raw, latest, refresh, version })}\n`); } catch { /* this process only */ }
   };
   const load = async (): Promise<Facts> => {
     try {
@@ -123,7 +146,7 @@ export function guidanceFeed(opts: { url?: string; fetch?: typeof fetch; now?: (
       const text = await res.text();
       if (text.length > MAX_CHARS) return empty;
       const doc = JSON.parse(text);
-      return { change: newestChange(doc), latest: release(doc?.bridge?.latest) };
+      return { change: newestChange(doc), latest: release(doc?.bridge?.latest), refresh: parseRefreshTarget(doc?.refresh), version: guidanceVersion(doc?.version) };
     } catch { return empty; }
   };
   const facts = async (waitMs: number): Promise<Facts> => {
@@ -141,6 +164,8 @@ export function guidanceFeed(opts: { url?: string; fetch?: typeof fetch; now?: (
     } finally { if (timer) clearTimeout(timer); }
   };
   return {
+    refresh: async waitMs => (await facts(waitMs)).refresh,
+    version: async waitMs => (await facts(waitMs)).version,
     newest: async waitMs => (await facts(waitMs)).change,
     latestBridge: async waitMs => (await facts(waitMs)).latest,
   };
@@ -158,7 +183,7 @@ export const guidanceSeenFileName = (keyFingerprint: string): string =>
   `guidance-seen-${createHash('sha256').update(`guidance-seen:${keyFingerprint}`).digest('hex').slice(0, 24)}`;
 /** Its name, and the file the last answer is kept in, as a pattern (for removing them at logout),
  *  with the temporary name a write that was cut short leaves (src/secret-file.ts). */
-export const GUIDANCE_SEEN_FILE = /^\.?(guidance-seen-[0-9a-f]{24}|guidance-latest)(\.[0-9a-f]+\.tmp)?$/;
+export const GUIDANCE_SEEN_FILE = /^\.?(guidance-seen-[0-9a-f]{24}|guidance-latest|memory-refresh-[0-9a-f]{24}(?:-[0-9a-f]{32}(?:-(?:[0-9a-f]{2})+)?)?)(\.[0-9a-f]+\.tmp)?$/;
 /** The file the last answer is kept in, in the cache folder. */
 export const GUIDANCE_LATEST_FILE = 'guidance-latest';
 

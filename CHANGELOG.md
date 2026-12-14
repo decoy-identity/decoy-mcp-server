@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.9.4
+
+- Security release.
+- The bridge remembers the owner key it first sees and stops owner-bound writes if that key changes or the account starts using signed keys.
+- This release requires the server key-trust change, including its database update, to be live on the target Decoy API.
+- Reconnect requires the earlier connection’s continuity key. Connections paired before this release pair as new.
+- Other connections receive bridge-written memories and account fields after the owner’s Decoy devices share them. Narrow sharing for a shared memory on the owner’s device.
+
+- Background memory refresh checks the connection's own memories against Decoy's current guidance, returns batches with `refresh_memories`, and preserves facts in revision-bound title and text edits. Server policies gate refresh and version history; progress reports contain counts only.
+- New saves hold missing titles, date or label openings, and missing Source lines. Style notes also catch unbolded labels, short hashes and working notes. Pages are exempt; ordinary edits keep style notes as advice.
+- Refresh protection recognizes Markdown credential assignments and keeps ordinary credential descriptions eligible. Progress adds each process's counts for each guidance key and preserves completion.
+- Refresh records persist accepted edits and completion, and retire older guidance keys. Secret checks recognize Markdown quantities and table headers.
+
+
+- Account lookup by site distinguishes a complete list with no match from a list with accounts this connection cannot name or read. An incomplete list gives the same privacy-safe access request regardless of which sites any hidden accounts belong to.
+- `run` reads only secrets and personal info this connection can already decrypt, from sealed copies, field wraps or encrypted vault records. An unreadable or preparing value is refused immediately, without an access request, unlock request or retry wait. Personal refusals name the reference used; a custom label that cannot be confirmed unique asks for a personal id.
+- `credential_get`, `resolve` and `run` generate 2FA codes locally from saved secrets. When 2FA is enabled but no 2FA secret can be read locally, the answer explains that phone-only secrets cannot be read here. `NO_TOTP_SAVED` describes a copy or record with no readable 2FA secret when 2FA is not marked enabled.
+- `run` resolves `decoy://personal/<personal_id>`, a structured record's `/<field>`, and
+  `decoy://personal/custom/<label>` through `identity_get` and the current `personal.read`
+  access. Custom labels are percent-decoded and case-insensitive; duplicate matches are
+  refused. Card records cannot be given to commands.
+- Numeric values with at least six digits and at least 80% digits are also masked when their
+  digit sequence is printed with spaces, dashes, dots or no separators, including across
+  output writes. A last-four alone stays visible.
+- The command help lists personal references, and the README shows a PDF form-filling script
+  that receives an SSN through its environment and prints only whether the field was filled.
+  Agent instructions keep personal info out of the conversation and forbid reading filled
+  forms back.
+
+## 1.9.3
+
+- Account and address reads include the Decoy email from metadata shared with the connection. Credential listings and reads return it separately from the saved username.
+- Password reads keep working when optional account metadata is unavailable.
+
 ## 1.9.1
 
 - Memories have a title and one Markdown shape. The title is three to nine plain words saying what is true. The text states the fact first, then **Why:**, **Details:** and **Status:** when they have something to say, and ends with a **Source:** line; each part is its own short paragraph.

@@ -4,10 +4,15 @@
 // per day and host, whether the session read memory before other work, how many reads and saves,
 // which reminders went out, and what host hooks did. Only small numbers and fixed words leave:
 // never a query, a memory, an id, a title, a name, or the host's own name or version string (it is
-// mapped to a fixed word here). DECOY_USAGE_REPORT=off (or false, 0, no) sends nothing.
+// mapped to a fixed word here). Style and refresh counts and guidance/refresh keys stay local.
+// DECOY_USAGE_REPORT=off (or false, 0, no) sends nothing.
 
 export const USAGE_RECORD_FIELDS = ['day', 'host', 'kind', 'summary_sent', 'read_before_other', 'reads', 'saves', 'edits',
   'read_reminders', 'save_reminders', 'tool_calls', 'recalls_injected', 'save_checks'] as const;
+
+// Held until the server stores them.
+export const HELD_USAGE_RECORD_FIELDS = [
+  'style_noted_saves', 'style_held_saves', 'refresh_edits', 'refresh_held', 'guidance_version', 'refresh_key'] as const;
 
 export type UsageHost = 'claude-code' | 'claude-desktop' | 'claude-ai' | 'chatgpt' | 'codex' | 'cursor' | 'gemini-cli' | 'antigravity'
   | 'vscode' | 'windsurf' | 'goose' | 'muse' | 'grok' | 'instinct' | 'other';
@@ -50,10 +55,11 @@ export function usageHost(clientName: string | null | undefined, { listing }: { 
 
 export interface SessionCounts {
   host: UsageHost; at: Date; toolCalls: number; reads: number; saves: number;
+  styleNotedSaves?: number; styleHeldSaves?: number; refreshEdits?: number; refreshHeld?: number; guidanceVersion?: string | null; refreshKey?: string | null;
   readBeforeOther: boolean; summarySent: boolean; readNudged: boolean; saveNudged: boolean;
 }
 
-export function sessionRecord(c: SessionCounts): Record<typeof USAGE_RECORD_FIELDS[number], string | number | boolean> {
+export function sessionRecord(c: SessionCounts): Record<typeof USAGE_RECORD_FIELDS[number], string | number | boolean | null> {
   return {
     day: c.at.toISOString().slice(0, 10), host: c.host, kind: 'session',
     summary_sent: c.summarySent, read_before_other: c.readBeforeOther,

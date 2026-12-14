@@ -121,6 +121,7 @@ export interface MemoryCounts {
   readNudged: boolean; saveNudged: boolean; firstStepSaid: boolean;
   /** Links this session wrote with connect_topics (mem0-tools CONNECT_LINKS_MAX). */
   links: number;
+  refreshEdits?: number; refreshStopped?: boolean;
 }
 
 export class MemorySession {
@@ -168,10 +169,14 @@ export class MemorySession {
     this.toolCalls = i.toolCalls; this.otherCalls = i.otherCalls; this.reads = i.reads; this.saves = i.saves;
     this.brief = i.brief; this.toldLoading = i.toldLoading;
     this.readNudged = i.readNudged; this.saveNudged = i.saveNudged; this.firstStepSaid = i.firstStepSaid;
-    this.links = i.links ?? 0;
+    this.links = i.links ?? 0; this.refreshEdits = i.refreshEdits ?? 0; this.refreshStopped = i.refreshStopped ?? false;
     this.didOtherWork = i.otherCalls > 0;
   }
 
+  private refreshEdits = 0;
+  private refreshStopped = false;
+  refreshed(): void { this.refreshEdits++; }
+  stopRefresh(): void { this.refreshStopped = true; }
   /** connect_topics wrote one more link in this session. */
   linkAdded(): void { this.links++; }
 
@@ -179,7 +184,8 @@ export class MemorySession {
   counts(): MemoryCounts {
     const brief = this.brief === 'loading' || this.brief === 'told_loading' ? 'not_started' : this.brief;
     return { toolCalls: this.toolCalls, otherCalls: this.otherCalls, reads: this.reads, saves: this.saves, brief, toldLoading: this.toldLoading,
-      readNudged: this.readNudged, saveNudged: this.saveNudged, firstStepSaid: this.firstStepSaid, links: this.links };
+      readNudged: this.readNudged, saveNudged: this.saveNudged, firstStepSaid: this.firstStepSaid, links: this.links,
+      ...(this.refreshEdits ? { refreshEdits: this.refreshEdits } : {}), ...(this.refreshStopped ? { refreshStopped: true } : {}) };
   }
 
   /** How to set up the first step, when that is still owed: at most once per session, and never to

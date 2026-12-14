@@ -66,6 +66,7 @@ export interface SessionState {
   first_step_said: boolean;
   /** This session has received the bridge's update line. Absent in older records. */
   bridge_update_said?: boolean;
+  refresh_edits?: number; refresh_stopped?: boolean;
   /** When a `--context` run of this session last read Decoy. */
   context_at: string | null;
   /** The fingerprint of the access this session last saw (src/access-summary.ts accessFingerprint). */
@@ -84,7 +85,8 @@ export function freshSession(now: Date): SessionState {
 }
 
 export function serializeSessionState(s: SessionState): string {
-  return JSON.stringify({ ...Object.fromEntries(KEYS.map((k) => [k, s[k]])), ...(s.bridge_update_said === true ? { bridge_update_said: true } : {}) }) + '\n';
+  return JSON.stringify({ ...Object.fromEntries(KEYS.map((k) => [k, s[k]])), ...(s.bridge_update_said === true ? { bridge_update_said: true } : {}),
+    ...(s.refresh_edits ? { refresh_edits: s.refresh_edits } : {}), ...(s.refresh_stopped ? { refresh_stopped: true } : {}) }) + '\n';
 }
 
 /** The file's contents as a session record, or null when they are anything else. Every field is
@@ -94,9 +96,11 @@ export function parseSessionState(text: string): SessionState | null {
   let p: Record<string, unknown>;
   try { const j: unknown = JSON.parse(text); if (!j || typeof j !== 'object' || Array.isArray(j)) return null; p = j as Record<string, unknown>; } catch { return null; }
   if (p.bridge_update_said !== undefined && typeof p.bridge_update_said !== 'boolean') return null;
-  const names = Object.keys(p).filter(k => k !== 'bridge_update_said');
+  const names = Object.keys(p).filter(k => !['bridge_update_said', 'refresh_edits', 'refresh_stopped'].includes(k));
   if (names.length !== KEYS.length || !KEYS.every((k) => Object.hasOwn(p, k))) return null;
   const count = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1_000_000_000;
+  if (p.refresh_edits !== undefined && !count(p.refresh_edits)) return null;
+  if (p.refresh_stopped !== undefined && typeof p.refresh_stopped !== 'boolean') return null;
   const time = (v: unknown) => typeof v === 'string' && TIME.test(v) && Number.isFinite(Date.parse(v));
   const flag = (v: unknown) => typeof v === 'boolean';
   if (p.v !== 1 || !time(p.started_at) || !time(p.last_call_at)) return null;
@@ -106,7 +110,7 @@ export function parseSessionState(text: string): SessionState | null {
   if (p.last_save_at !== null && !time(p.last_save_at)) return null;
   if (p.context_at !== null && !time(p.context_at)) return null;
   if (p.access !== null && !(typeof p.access === 'string' && FINGERPRINT.test(p.access))) return null;
-  return { ...Object.fromEntries(KEYS.map((k) => [k, p[k]])), ...(p.bridge_update_said === true ? { bridge_update_said: true } : {}) } as unknown as SessionState;
+  return { ...Object.fromEntries(KEYS.map((k) => [k, p[k]])), ...(p.bridge_update_said === true ? { bridge_update_said: true } : {}), ...(p.refresh_edits ? { refresh_edits: p.refresh_edits } : {}), ...(p.refresh_stopped ? { refresh_stopped: true } : {}) } as unknown as SessionState;
 }
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -185,7 +189,7 @@ export function openSessionStore(o: { dir: string; own: boolean; keyFingerprint:
 /** A session record as the counts a MemorySession starts from. */
 export function countsOf(s: SessionState): MemoryCounts {
   return { toolCalls: s.tool_calls, otherCalls: s.other_calls, reads: s.memory_reads, saves: s.memory_saves, brief: s.summary, toldLoading: s.summary_loading_said,
-    readNudged: s.read_reminder_sent, saveNudged: s.save_reminder_sent, firstStepSaid: s.first_step_said, links: s.links_added };
+    readNudged: s.read_reminder_sent, saveNudged: s.save_reminder_sent, firstStepSaid: s.first_step_said, links: s.links_added, ...(s.refresh_edits ? { refreshEdits: s.refresh_edits } : {}), ...(s.refresh_stopped ? { refreshStopped: true } : {}) };
 }
 
 /** The record after one run: what the run added to the counts it started from (`before` → `after`)
@@ -202,6 +206,8 @@ export function afterRun(held: SessionState, before: MemoryCounts, after: Memory
     memory_reads: add(held.memory_reads, before.reads, after.reads),
     memory_saves: add(held.memory_saves, before.saves, after.saves),
     links_added: add(held.links_added, before.links, after.links),
+    ...((held.refresh_edits || after.refreshEdits) ? { refresh_edits: add(held.refresh_edits ?? 0, before.refreshEdits ?? 0, after.refreshEdits ?? 0) } : {}),
+    ...((held.refresh_stopped || after.refreshStopped) ? { refresh_stopped: true } : {}),
     last_save_at: saved ? at.toISOString() : held.last_save_at,
     summary: after.brief !== before.brief ? after.brief : held.summary,
     summary_loading_said: held.summary_loading_said || after.toldLoading,

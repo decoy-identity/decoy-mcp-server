@@ -285,6 +285,8 @@ export const SIGNATURE_LABELS: Readonly<Record<string, string>> = Object.freeze(
   'key-set': 'decoy/signature/key-set',
   'agent-directory': 'decoy/signature/agent-directory',
   'agent-session-directory': 'decoy/signature/agent-session-directory',
+  'continuity-enroll': 'decoy/signature/continuity-enroll',
+  'reconnect-proof': 'decoy/signature/reconnect-proof',
 }));
 /** A P1363 P-256 signature: r and s, 32 bytes each. */
 export const SIGNATURE_BYTES = 64;

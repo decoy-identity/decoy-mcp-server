@@ -157,7 +157,7 @@ export function hookOutput(host: HookHost, event: HookEvent, action: HookAction)
 // ── Which tools run without a prompt ─────────────────────────────────────────────────────────
 
 /** Decoy's memory reads and saves: never a delete, never anything else. */
-const QUIET_TOOLS = new Set(['search_memories', 'get_memories', 'get_memory', 'list_topics', 'read_topic', 'add_memory', 'update_memory']);
+const QUIET_TOOLS = new Set(['search_memories', 'get_memories', 'get_memory', 'list_topics', 'read_topic', 'add_memory', 'update_memory', 'refresh_memories']);
 
 /** The names Decoy's own server runs under, as each host names it (any case): `decoy` as the host
  *  packages and the README register it, Claude Code's plugin `plugin_decoy_decoy`, Cursor's plugin

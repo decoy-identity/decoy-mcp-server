@@ -23,11 +23,20 @@ export function parseCreateResponse(body: unknown): PairingSession {
 
 const FALLBACK_WINDOW_MS = 10 * 60_000;
 
+type CollectionAnswer = { account?: unknown; connection_id?: unknown; minimum_key_set?: unknown;
+  trust_enrolled?: unknown; continuity_kid?: unknown; reconnected?: unknown };
+
+export interface IssuedPair {
+  accessToken: string;
+  refreshToken?: string;
+  collection?: CollectionAnswer;
+}
+
 /** Poll until approved, denied or past the deadline. Every tick checks the deadline first. */
 export async function pollForPairing(o: {
   connectUrl: string; code: string; deviceCode: string; expiresAt: Date; intervalMs?: number;
   fetch?: typeof fetch; now?: () => number; sleep?: (ms: number) => Promise<void>;
-}): Promise<{ accessToken: string; refreshToken?: string }> {
+}): Promise<IssuedPair> {
   const doFetch = o.fetch ?? fetch;
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -40,8 +49,15 @@ export async function pollForPairing(o: {
       const res = await doFetch(...pairingPollRequest(o.connectUrl, o.code, o.deviceCode));
       if (res.status === 404 || res.status === 410) throw expired();
       if (res.ok) {
-        const { status, access_token, refresh_token } = await res.json() as { status?: string; access_token?: string; refresh_token?: string };
-        if (status === 'approved' && access_token) return { accessToken: access_token, refreshToken: refresh_token };
+        const body = await res.json() as CollectionAnswer & { status?: string; access_token?: string; refresh_token?: string };
+        const { status, access_token, refresh_token } = body;
+        if (status === 'approved' && access_token) {
+          const { account, connection_id, minimum_key_set, trust_enrolled, continuity_kid, reconnected } = body;
+          return { accessToken: access_token, refreshToken: refresh_token,
+            ...([account, connection_id, minimum_key_set, trust_enrolled, continuity_kid, reconnected].some(v => v !== undefined)
+              ? { collection: { account, connection_id, trust_enrolled, continuity_kid, reconnected,
+                ...(minimum_key_set !== undefined && { minimum_key_set }) } } : {}) };
+        }
         if (status === 'approved') {
           throw new Error('Pairing was approved but the token could not be collected. Check DECOY_AGENT_API_URL and any proxy ' +
             'between this machine and Decoy, then revoke the stray connection in the Decoy app (Connections) and pair again.');
